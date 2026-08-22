@@ -1,0 +1,1593 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Noche de Cine</title>
+<meta name="theme-color" content="#14141f" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Noche de Cine" />
+<meta name="mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="manifest.json" />
+<link rel="icon" href="icon-192.png" type="image/png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+
+<!-- React -->
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<!-- Babel (transpila el JSX directamente en el navegador, sin build) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/8.0.4/babel.min.js"></script>
+<!-- Firebase (Firestore como base de datos) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.17.1/firebase-app-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.17.1/firebase-firestore-compat.js"></script>
+
+<script>
+  // ---- Configuración de tu proyecto Firebase ----
+  const firebaseConfig = {
+    apiKey: "AIzaSyDIvqkcTcutn4bd618zklLJmP6w6puAyY8",
+    authDomain: "noche-de-cine-cd607.firebaseapp.com",
+    projectId: "noche-de-cine-cd607",
+    storageBucket: "noche-de-cine-cd607.firebasestorage.app",
+    messagingSenderId: "516062994528",
+    appId: "1:516062994528:web:a45116565278bfaacc2305",
+  };
+  firebase.initializeApp(firebaseConfig);
+  window.__db = firebase.firestore();
+</script>
+</head>
+<body style="margin:0;padding:0;">
+<div id="root"></div>
+
+<script id="app-source" type="text/plain">
+const { useState, useEffect, useMemo } = React;
+const db = window.__db;
+
+// ---------- Iconos (emoji, sin dependencias externas) ----------
+function Icon({ children, size = 16, color, style }) {
+  return (
+    <span
+      style={{
+        fontSize: size,
+        lineHeight: 1,
+        color,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: size,
+        height: size,
+        flexShrink: 0,
+        ...style,
+      }}
+    >
+      {children}
+    </span>
+  );
+}
+const Film = (p) => <Icon {...p}>🎬</Icon>;
+const Star = ({ fill, color, ...p }) => <Icon color={color} {...p}>{fill && fill !== "none" ? "★" : "☆"}</Icon>;
+const Plus = (p) => <Icon {...p}><b>+</b></Icon>;
+const UsersIcon = (p) => <Icon {...p}>👥</Icon>;
+const X = (p) => <Icon {...p}>✕</Icon>;
+const Trash2 = (p) => <Icon {...p}>🗑️</Icon>;
+const LogOut = (p) => <Icon {...p}>🚪</Icon>;
+const Ticket = (p) => <Icon {...p}>🎟️</Icon>;
+const ArrowUpDown = (p) => <Icon {...p}>↕️</Icon>;
+const Loader2 = ({ size = 16, color, className }) => (
+  <span
+    className={className}
+    style={{
+      display: "inline-block",
+      width: size,
+      height: size,
+      border: "2px solid currentColor",
+      borderTopColor: "transparent",
+      borderRadius: "50%",
+      color,
+      animation: "noc-spin 0.7s linear infinite",
+    }}
+  />
+);
+const ChevronDown = (p) => <Icon {...p}>▾</Icon>;
+const ChevronUp = (p) => <Icon {...p}>▴</Icon>;
+const Popcorn = (p) => <Icon {...p}>🍿</Icon>;
+const ImageOff = (p) => <Icon {...p}>🖼️</Icon>;
+const Pencil = (p) => <Icon {...p}>✏️</Icon>;
+const Upload = (p) => <Icon {...p}>⬆️</Icon>;
+const Smile = (p) => <Icon {...p}>😊</Icon>;
+const Frown = (p) => <Icon {...p}>☹️</Icon>;
+const Trophy = (p) => <Icon {...p}>🏆</Icon>;
+const Download = (p) => <Icon {...p}>⬇️</Icon>;
+const Sparkles = (p) => <Icon {...p}>✨</Icon>;
+const Tv = (p) => <Icon {...p}>📺</Icon>;
+const ThumbsUp = (p) => <Icon {...p}>👍</Icon>;
+const ThumbsDown = (p) => <Icon {...p}>👎</Icon>;
+const Award = (p) => <Icon {...p}>🏅</Icon>;
+const CheckCircle2 = (p) => <Icon {...p}>✅</Icon>;
+const Ghost = (p) => <Icon {...p}>👻</Icon>;
+
+// ---------- Almacenamiento (Firestore) ----------
+const KEYS = { USERS: "users", MOVIES: "movies", VOTES: "votes", WEEKLY_POLL: "weeklyPoll" };
+const COLLECTION = "nocheDeCine";
+
+async function loadKey(key, fallback) {
+  try {
+    const snap = await db.collection(COLLECTION).doc(key).get();
+    if (!snap.exists) return fallback;
+    const data = snap.data();
+    return data.items !== undefined ? data.items : fallback;
+  } catch (e) {
+    console.error("Error cargando", key, e);
+    return fallback;
+  }
+}
+
+async function saveKey(key, value) {
+  try {
+    await db.collection(COLLECTION).doc(key).set({ items: value });
+    return true;
+  } catch (e) {
+    console.error("Storage error", e);
+    return false;
+  }
+}
+
+async function deleteKey(key) {
+  try {
+    await db.collection(COLLECTION).doc(key).delete();
+  } catch (e) {
+    console.error("Delete error", key, e);
+  }
+}
+
+function uid() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+
+function compressImageFile(file, maxDim = 500, quality = 0.75) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("No se pudo leer la imagen"));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > height && width > maxDim) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else if (height > maxDim) {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+const RATING_LABELS = ["Muy mala", "Mala", "Normal", "Buena", "Muy buena"];
+const PLATFORM_OPTIONS = ["Netflix", "Disney+", "Prime Video", "Filmin", "Movistar Plus", "Pirata"];
+const ALL_RECOMMENDER = "__todos__";
+
+// ---------- Estilos globales ----------
+function GlobalStyle() {
+  return (
+    <style>{`
+      @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700;800&display=swap');
+      html, body, #root { height: 100%; width: 100%; max-width: 100%; overflow-x: hidden; }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      @keyframes noc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      .noc-root {
+        --bg: #14141f;
+        --surface: #1f2036;
+        --surface-2: #272945;
+        --accent: #d64545;
+        --accent-2: #f2c94c;
+        --text: #f5f1e8;
+        --muted: #9291a8;
+        --border: #34364f;
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Inter', system-ui, sans-serif;
+        min-height: 100vh;
+        width: 100%;
+      }
+      .noc-root * { box-sizing: border-box; }
+      .noc-display { font-family: 'Bebas Neue', 'Inter', sans-serif; letter-spacing: 0.04em; }
+      .film-edge { position: relative; background: var(--surface); }
+      .film-edge::before, .film-edge::after {
+        content: "";
+        display: block;
+        height: 12px;
+        background-image: radial-gradient(circle, var(--bg) 3.5px, transparent 3.6px);
+        background-size: 18px 12px;
+        background-position: 4px center;
+        background-repeat: repeat-x;
+        background-color: var(--surface-2);
+      }
+      .film-edge::before { border-radius: 10px 10px 0 0; }
+      .film-edge::after { border-radius: 0 0 10px 10px; }
+      .noc-scrollbar::-webkit-scrollbar { width: 8px; height: 8px; }
+      .noc-scrollbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
+      .noc-btn {
+        font-family: 'Inter', sans-serif;
+        font-weight: 600;
+        border: none;
+        cursor: pointer;
+        transition: transform 0.12s ease, filter 0.12s ease, background 0.12s ease;
+      }
+      .noc-btn:active { transform: scale(0.97); }
+      .noc-btn:hover { filter: brightness(1.08); }
+      .noc-btn:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
+      .noc-input { background: var(--bg); border: 1px solid var(--border); color: var(--text); font-family: 'Inter', sans-serif; }
+      .noc-input:focus { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+      .noc-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+      .ticket-btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); border-radius: 8px; position: relative; }
+      .ticket-btn.active { background: var(--accent); border-color: var(--accent); color: white; }
+      .noc-poster { background: linear-gradient(150deg, var(--surface-2), var(--bg)); }
+      @media (prefers-reduced-motion: reduce) { .noc-btn, .film-edge { transition: none; } }
+    `}</style>
+  );
+}
+
+// ---------- Bloques pequeños ----------
+function Avatar({ name, size = 40, avatarUrl }) {
+  const [broken, setBroken] = useState(false);
+  const initial = (name || "?").trim().charAt(0).toUpperCase();
+  if (avatarUrl && !broken) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={name}
+        onError={() => setBroken(true)}
+        style={{ width: size, height: size, borderRadius: "50%", objectFit: "cover", border: "1px solid var(--border)", flexShrink: 0 }}
+      />
+    );
+  }
+  return (
+    <div
+      style={{
+        width: size, height: size, borderRadius: "50%", background: "var(--surface-2)",
+        border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center",
+        fontFamily: "'Bebas Neue', sans-serif", fontSize: size * 0.45, color: "var(--accent-2)", flexShrink: 0,
+      }}
+    >
+      {initial}
+    </div>
+  );
+}
+
+function Poster({ url, alt }) {
+  const [broken, setBroken] = useState(false);
+  if (!url || broken) {
+    return (
+      <div className="noc-poster" style={{ width: "100%", aspectRatio: "2/3", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)" }}>
+        <ImageOff size={28} />
+      </div>
+    );
+  }
+  return <img src={url} alt={alt} onError={() => setBroken(true)} style={{ width: "100%", aspectRatio: "2/3", objectFit: "cover", borderRadius: 8, display: "block" }} />;
+}
+
+function Stars({ value, size = 16 }) {
+  return (
+    <div style={{ display: "flex", gap: 2 }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Star key={n} size={size} fill={n <= value ? "var(--accent-2)" : "none"} color={n <= value ? "var(--accent-2)" : "var(--muted)"} />
+      ))}
+    </div>
+  );
+}
+
+function ImagePicker({ value, onChange, maxDim = 500, label = "Subir foto" }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const inputId = useMemo(() => "img-" + uid(), []);
+
+  async function handleFile(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const dataUrl = await compressImageFile(file, maxDim);
+      onChange(dataUrl);
+    } catch (e2) {
+      setErr("No se pudo procesar la imagen.");
+    }
+    setBusy(false);
+    e.target.value = "";
+  }
+
+  return (
+    <div>
+      <input id={inputId} type="file" accept="image/*" onChange={handleFile} style={{ display: "none" }} />
+      <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+        <label
+          htmlFor={inputId}
+          className="noc-btn"
+          style={{ flex: 1, padding: "8px 10px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, cursor: "pointer" }}
+        >
+          {busy ? <Loader2 size={13} /> : <Upload size={13} />}
+          {busy ? "Procesando..." : label}
+        </label>
+        {value && (
+          <button type="button" className="noc-btn" onClick={() => onChange("")} style={{ padding: "8px 10px", borderRadius: 7, background: "transparent", color: "var(--accent)", fontSize: 12 }}>
+            Quitar
+          </button>
+        )}
+      </div>
+      {err && <p style={{ fontSize: 11, color: "var(--accent)", margin: "0 0 6px" }}>{err}</p>}
+    </div>
+  );
+}
+
+// ---------- App ----------
+function App() {
+  const [phase, setPhase] = useState("loading");
+  const [users, setUsers] = useState([]);
+  const [movies, setMovies] = useState([]);
+  const [votes, setVotes] = useState([]);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [adminTab, setAdminTab] = useState("peliculas");
+  const [voteModalMovie, setVoteModalMovie] = useState(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [weeklyPoll, setWeeklyPoll] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      const existingUsers = await loadKey(KEYS.USERS, null);
+      if (!existingUsers || existingUsers.length === 0) {
+        setPhase("setup");
+        return;
+      }
+      setUsers(existingUsers);
+      const [m, v, wp] = await Promise.all([loadKey(KEYS.MOVIES, []), loadKey(KEYS.VOTES, []), loadKey(KEYS.WEEKLY_POLL, null)]);
+      setMovies(m);
+      setVotes(v);
+      setWeeklyPoll(wp);
+      let savedUserId = null;
+      try { savedUserId = localStorage.getItem("noche-de-cine-user-id"); } catch (e) {}
+      const savedUser = savedUserId ? existingUsers.find((u) => u.id === savedUserId) : null;
+      if (savedUser) {
+        setCurrentUser(savedUser);
+        setPhase("app");
+      } else {
+        setPhase("login");
+      }
+    })();
+  }, []);
+
+  async function createAdmin(name) {
+    const admin = { id: uid(), name: name.trim(), isAdmin: true };
+    const ok = await saveKey(KEYS.USERS, [admin]);
+    if (!ok) {
+      setError("No se pudo guardar. Inténtalo de nuevo.");
+      return;
+    }
+    await saveKey(KEYS.MOVIES, []);
+    await saveKey(KEYS.VOTES, []);
+    setUsers([admin]);
+    setMovies([]);
+    setVotes([]);
+    setCurrentUser(admin);
+    try { localStorage.setItem("noche-de-cine-user-id", admin.id); } catch (e) {}
+    setPhase("app");
+  }
+
+  async function addUser(name) {
+    const newUser = { id: uid(), name: name.trim(), isAdmin: false };
+    const next = [...users, newUser];
+    setUsers(next);
+    await saveKey(KEYS.USERS, next);
+  }
+
+  async function deleteUser(id) {
+    const next = users.filter((u) => u.id !== id);
+    setUsers(next);
+    await saveKey(KEYS.USERS, next);
+    const nextVotes = votes.filter((v) => v.userId !== id);
+    setVotes(nextVotes);
+    await saveKey(KEYS.VOTES, nextVotes);
+  }
+
+  async function addMovie(movie) {
+    const newMovie = { id: uid(), ...movie };
+    const next = [newMovie, ...movies];
+    setMovies(next);
+    await saveKey(KEYS.MOVIES, next);
+  }
+
+  async function updateMovie(id, updates) {
+    const next = movies.map((m) => (m.id === id ? { ...m, ...updates } : m));
+    setMovies(next);
+    await saveKey(KEYS.MOVIES, next);
+  }
+
+  async function deleteMovie(id) {
+    const next = movies.filter((m) => m.id !== id);
+    setMovies(next);
+    await saveKey(KEYS.MOVIES, next);
+    const nextVotes = votes.filter((v) => v.movieId !== id);
+    setVotes(nextVotes);
+    await saveKey(KEYS.VOTES, nextVotes);
+  }
+
+  async function upsertVote(movieId, payload) {
+    const existingIdx = votes.findIndex((v) => v.movieId === movieId && v.userId === currentUser.id);
+    const record = {
+      movieId,
+      userId: currentUser.id,
+      rating: payload.notWatched ? null : payload.rating,
+      decepcion: payload.notWatched ? false : payload.decepcion,
+      sorpresa: payload.notWatched ? false : payload.sorpresa,
+      notWatched: payload.notWatched,
+      updatedAt: Date.now(),
+    };
+    let next;
+    if (existingIdx >= 0) {
+      next = [...votes];
+      next[existingIdx] = record;
+    } else {
+      next = [...votes, record];
+    }
+    setVotes(next);
+    await saveKey(KEYS.VOTES, next);
+  }
+
+  async function createWeeklyPoll(candidates) {
+    const poll = { candidates, votes: [], revealed: false, createdAt: Date.now() };
+    setWeeklyPoll(poll);
+    await saveKey(KEYS.WEEKLY_POLL, poll);
+  }
+
+  async function voteWeekly(optionId) {
+    if (!weeklyPoll) return;
+    const nextVotes = weeklyPoll.votes.filter((v) => v.userId !== currentUser.id);
+    nextVotes.push({ userId: currentUser.id, optionId });
+    const next = { ...weeklyPoll, votes: nextVotes };
+    setWeeklyPoll(next);
+    await saveKey(KEYS.WEEKLY_POLL, next);
+  }
+
+  async function revealWeeklyPoll() {
+    if (!weeklyPoll) return;
+    const next = { ...weeklyPoll, revealed: true };
+    setWeeklyPoll(next);
+    await saveKey(KEYS.WEEKLY_POLL, next);
+  }
+
+  async function resetWeeklyPoll() {
+    await deleteKey(KEYS.WEEKLY_POLL);
+    setWeeklyPoll(null);
+  }
+
+  async function updateAvatar(avatarUrl) {
+    const next = users.map((u) => (u.id === currentUser.id ? { ...u, avatarUrl } : u));
+    setUsers(next);
+    await saveKey(KEYS.USERS, next);
+    setCurrentUser((prev) => ({ ...prev, avatarUrl }));
+  }
+
+  async function resetApp() {
+    await Promise.all([deleteKey(KEYS.USERS), deleteKey(KEYS.MOVIES), deleteKey(KEYS.VOTES)]);
+    setUsers([]);
+    setMovies([]);
+    setVotes([]);
+    setCurrentUser(null);
+    setPhase("setup");
+  }
+
+  const votesByMovie = useMemo(() => {
+    const map = {};
+    for (const v of votes) {
+      if (!map[v.movieId]) map[v.movieId] = [];
+      map[v.movieId].push(v);
+    }
+    return map;
+  }, [votes]);
+
+  if (phase === "loading") {
+    return (
+      <div className="noc-root" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
+        <GlobalStyle />
+        <Loader2 size={28} color="var(--accent-2)" />
+      </div>
+    );
+  }
+
+  if (phase === "setup") return <SetupScreen onCreate={createAdmin} error={error} />;
+
+  if (phase === "login") {
+    return (
+      <LoginScreen
+        users={users}
+        onSelect={(u) => {
+          setCurrentUser(u);
+          try { localStorage.setItem("noche-de-cine-user-id", u.id); } catch (e) {}
+          setPhase("app");
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="noc-root noc-scrollbar" style={{ minHeight: "100vh", paddingBottom: 24 }}>
+      <GlobalStyle />
+      <Header user={currentUser} onLogout={() => { try { localStorage.removeItem("noche-de-cine-user-id"); } catch (e) {} setCurrentUser(null); setPhase("login"); }} onEditProfile={() => setProfileModalOpen(true)} />
+
+      {profileModalOpen && (
+        <ProfileModal user={currentUser} onClose={() => setProfileModalOpen(false)} onSave={async (avatarUrl) => { await updateAvatar(avatarUrl); setProfileModalOpen(false); }} />
+      )}
+
+      {currentUser.isAdmin ? (
+        <AdminArea
+          tab={adminTab}
+          setTab={setAdminTab}
+          movies={movies}
+          users={users}
+          votes={votes}
+          votesByMovie={votesByMovie}
+          addMovie={addMovie}
+          updateMovie={updateMovie}
+          deleteMovie={deleteMovie}
+          addUser={addUser}
+          deleteUser={deleteUser}
+          currentUser={currentUser}
+          resetApp={resetApp}
+          onOpenVote={(movie) => setVoteModalMovie(movie)}
+          weeklyPoll={weeklyPoll}
+          createWeeklyPoll={createWeeklyPoll}
+          voteWeekly={voteWeekly}
+          revealWeeklyPoll={revealWeeklyPoll}
+          resetWeeklyPoll={resetWeeklyPoll}
+        />
+      ) : (
+        <UserArea
+          movies={movies}
+          myVotes={votes.filter((v) => v.userId === currentUser.id)}
+          onOpenVote={(movie) => setVoteModalMovie(movie)}
+          users={users}
+          weeklyPoll={weeklyPoll}
+          currentUser={currentUser}
+          onVoteWeekly={voteWeekly}
+        />
+      )}
+
+      {voteModalMovie && (
+        <VoteModal
+          movie={voteModalMovie}
+          existing={votes.find((v) => v.movieId === voteModalMovie.id && v.userId === currentUser.id)}
+          users={users}
+          onClose={() => setVoteModalMovie(null)}
+          onSave={async (payload) => { await upsertVote(voteModalMovie.id, payload); setVoteModalMovie(null); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------- Setup ----------
+function SetupScreen({ onCreate, error }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="noc-root" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <GlobalStyle />
+      <div className="noc-card" style={{ padding: 32, maxWidth: 380, width: "100%", textAlign: "center" }}>
+        <Ticket size={36} color="var(--accent-2)" style={{ margin: "0 auto 12px" }} />
+        <h1 className="noc-display" style={{ fontSize: 32, margin: "0 0 4px" }}>NOCHE DE CINE</h1>
+        <p style={{ color: "var(--muted)", fontSize: 14, marginBottom: 20 }}>
+          Configura la cuenta de administrador para empezar. Tú crearás el resto de usuarios de la casa desde el panel.
+        </p>
+        <input className="noc-input" placeholder="Tu nombre" value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%", padding: "10px 12px", borderRadius: 8, marginBottom: 12, fontSize: 15 }} />
+        {error && <p style={{ color: "var(--accent)", fontSize: 13, marginBottom: 8 }}>{error}</p>}
+        <button
+          className="noc-btn"
+          disabled={!name.trim() || busy}
+          onClick={async () => { setBusy(true); await onCreate(name); setBusy(false); }}
+          style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--accent)", color: "white", fontSize: 15 }}
+        >
+          {busy ? "Creando..." : "Crear administrador"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Login ----------
+function LoginScreen({ users, onSelect }) {
+  return (
+    <div className="noc-root" style={{ minHeight: "100vh", padding: 24 }}>
+      <GlobalStyle />
+      <div style={{ textAlign: "center", marginBottom: 28, marginTop: 12 }}>
+        <Ticket size={32} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+        <h1 className="noc-display" style={{ fontSize: 30, margin: 0 }}>NOCHE DE CINE</h1>
+        <p style={{ color: "var(--muted)", fontSize: 14 }}>¿Quién eres tú?</p>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, justifyContent: "center", maxWidth: 480, margin: "0 auto" }}>
+        {users.map((u) => (
+          <button key={u.id} className="noc-btn noc-card" onClick={() => onSelect(u)} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "16px 18px", minWidth: 100, background: "var(--surface)", color: "var(--text)" }}>
+            <Avatar name={u.name} avatarUrl={u.avatarUrl} size={48} />
+            <span style={{ fontSize: 14, fontWeight: 600 }}>{u.name}</span>
+            {u.isAdmin && <span style={{ fontSize: 10, color: "var(--accent-2)", textTransform: "uppercase", letterSpacing: 1 }}>Admin</span>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Header ----------
+function Header({ user, onLogout, onEditProfile }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 20px", borderBottom: "1px solid var(--border)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <Popcorn size={22} color="var(--accent-2)" />
+        <span className="noc-display" style={{ fontSize: 22 }}>NOCHE DE CINE</span>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <button className="noc-btn" onClick={onEditProfile} title="Editar mi foto de perfil" style={{ background: "transparent", padding: 0, display: "flex", alignItems: "center", gap: 8 }}>
+          <Avatar name={user.name} avatarUrl={user.avatarUrl} size={30} />
+          <span style={{ fontSize: 14, color: "var(--muted)" }}>{user.name}</span>
+        </button>
+        <button className="noc-btn" onClick={onLogout} title="Cambiar de usuario" style={{ background: "transparent", padding: 6, borderRadius: 6, color: "var(--muted)" }}>
+          <LogOut size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ProfileModal({ user, onClose, onSave }) {
+  const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || "");
+  const [saving, setSaving] = useState(false);
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,16,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, zIndex: 50 }} onClick={onClose}>
+      <div className="noc-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 340, width: "100%", padding: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <p className="noc-display" style={{ fontSize: 20, margin: 0 }}>MI PERFIL</p>
+          <button className="noc-btn" onClick={onClose} style={{ background: "transparent", color: "var(--muted)", padding: 4 }}><X size={18} /></button>
+        </div>
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+          <Avatar name={user.name} avatarUrl={avatarUrl} size={72} />
+        </div>
+        <ImagePicker value={avatarUrl} onChange={setAvatarUrl} maxDim={300} label="Subir foto desde el móvil" />
+        <p style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 6px" }}>o pega el enlace de una imagen</p>
+        <input className="noc-input" placeholder="https://..." value={avatarUrl.startsWith("data:") ? "" : avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13, marginBottom: 14 }} />
+        <button className="noc-btn" disabled={saving} onClick={async () => { setSaving(true); await onSave(avatarUrl.trim()); setSaving(false); }} style={{ width: "100%", padding: "9px 12px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13 }}>
+          {saving ? "Guardando..." : "Guardar"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Vista de usuario (votar) ----------
+function UserArea({ movies, myVotes, onOpenVote, users = [], weeklyPoll, currentUser, onVoteWeekly }) {
+  const [selectedYear, setSelectedYear] = useState(null);
+  const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "");
+  const voteMap = useMemo(() => {
+    const m = {};
+    for (const v of myVotes) m[v.movieId] = v;
+    return m;
+  }, [myVotes]);
+
+  const groupedByYear = useMemo(() => {
+    const groups = {};
+    for (const movie of movies) {
+      const year = movie.dateWatched ? movie.dateWatched.slice(0, 4) : "Sin fecha";
+      if (!groups[year]) groups[year] = [];
+      groups[year].push(movie);
+    }
+    const years = Object.keys(groups).filter((y) => y !== "Sin fecha").sort((a, b) => b.localeCompare(a));
+    if (groups["Sin fecha"]) years.push("Sin fecha");
+    return years.map((year) => ({
+      year,
+      movies: [...groups[year]].sort((a, b) => (a.dateWatched || "").localeCompare(b.dateWatched || "")),
+    }));
+  }, [movies]);
+
+  const availableYears = groupedByYear.map((g) => g.year);
+  const activeYear = selectedYear && availableYears.includes(selectedYear) ? selectedYear : availableYears[0];
+  const currentMovies = (groupedByYear.find((g) => g.year === activeYear) || {}).movies || [];
+
+  const pollBlock = weeklyPoll && currentUser ? (
+    <div style={{ padding: "20px 20px 0" }}>
+      <div className="noc-card film-edge" style={{ padding: 16, marginBottom: 4 }}>
+        <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px", display: "flex", alignItems: "center", gap: 8 }}>
+          <Trophy size={18} color="var(--accent-2)" /> PELÍCULA DE LA SEMANA
+        </p>
+        <WeeklyPollVoter poll={weeklyPoll} currentUser={currentUser} onVote={onVoteWeekly} />
+      </div>
+    </div>
+  ) : null;
+
+  if (movies.length === 0) {
+    return (
+      <div>
+        {pollBlock}
+        <div style={{ padding: 40, textAlign: "center", color: "var(--muted)" }}>
+          <Film size={32} style={{ margin: "0 auto 10px" }} />
+          <p>Todavía no hay películas añadidas. El admin puede añadir la primera.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ paddingBottom: 4 }}>
+      {pollBlock}
+      <div style={{ padding: "20px 20px 4px" }}>
+      {availableYears.length > 1 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 18 }}>
+          {availableYears.map((year) => (
+            <button key={year} className="noc-btn" onClick={() => setSelectedYear(year)} style={{ padding: "5px 14px", borderRadius: 6, fontSize: 13, fontFamily: "'Bebas Neue', sans-serif", letterSpacing: 0.5, background: activeYear === year ? "var(--accent-2)" : "var(--surface-2)", color: activeYear === year ? "var(--bg)" : "var(--muted)", border: "1px solid var(--border)" }}>
+              {year}
+            </button>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 16 }}>
+        {currentMovies.map((movie) => {
+          const v = voteMap[movie.id];
+          return (
+            <button key={movie.id} className="noc-btn" onClick={() => onOpenVote(movie)} style={{ background: "transparent", padding: 0, textAlign: "left" }}>
+              <div style={{ position: "relative" }}>
+                <Poster url={movie.posterUrl} alt={movie.name} />
+                {!v && (
+                  <span style={{ position: "absolute", top: 6, right: 6, background: "var(--accent)", color: "white", fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 20 }}>PENDIENTE</span>
+                )}
+                {v && v.notWatched && (
+                  <span style={{ position: "absolute", bottom: 6, left: 6, background: "rgba(20,20,31,0.85)", borderRadius: 6, padding: "2px 7px", fontSize: 10, fontWeight: 700, color: "var(--muted)", letterSpacing: 0.3 }}>NO VISTA</span>
+                )}
+                {v && !v.notWatched && v.rating && (
+                  <span style={{ position: "absolute", bottom: 6, left: 6, background: "rgba(20,20,31,0.85)", borderRadius: 6, padding: "2px 6px", display: "flex", alignItems: "center", gap: 3 }}>
+                    <Star size={12} fill="var(--accent-2)" color="var(--accent-2)" />
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-2)" }}>{v.rating}</span>
+                  </span>
+                )}
+              </div>
+              <p style={{ fontSize: 13, fontWeight: 600, margin: "8px 0 2px", lineHeight: 1.25 }}>{movie.name}</p>
+              {movie.dateWatched && <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>{movie.dateWatched}</p>}
+              {movie.platform && <p style={{ fontSize: 11, color: "var(--accent-2)", margin: 0 }}>{movie.platform}</p>}
+              {movie.recommendedBy && userName(movie.recommendedBy) && <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>Rec.: {userName(movie.recommendedBy)}</p>}
+            </button>
+          );
+        })}
+      </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Modal de voto ----------
+function VoteModal({ movie, existing, users = [], onClose, onSave }) {
+  const [notWatched, setNotWatched] = useState((existing && existing.notWatched) || false);
+  const [rating, setRating] = useState((existing && existing.rating) || null);
+  const [decepcion, setDecepcion] = useState((existing && existing.decepcion) || false);
+  const [sorpresa, setSorpresa] = useState((existing && existing.sorpresa) || false);
+  const [saving, setSaving] = useState(false);
+  const canSave = notWatched || rating;
+  const recommender = movie.recommendedBy === ALL_RECOMMENDER ? { name: "Todos" } : movie.recommendedBy ? users.find((u) => u.id === movie.recommendedBy) : null;
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,16,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, zIndex: 50 }} onClick={onClose}>
+      <div className="noc-card film-edge" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 380, width: "100%", overflow: "hidden" }}>
+        <div style={{ padding: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
+            <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ width: 56 }}><Poster url={movie.posterUrl} alt={movie.name} /></div>
+              <div>
+                <p className="noc-display" style={{ fontSize: 20, margin: 0, lineHeight: 1.1 }}>{movie.name}</p>
+                {movie.dateWatched && <p style={{ fontSize: 12, color: "var(--muted)", margin: "4px 0 0" }}>{movie.dateWatched}</p>}
+                {movie.platform && <p style={{ fontSize: 12, color: "var(--accent-2)", margin: "2px 0 0" }}>{movie.platform}</p>}
+                {recommender && <p style={{ fontSize: 12, color: "var(--muted)", margin: "2px 0 0" }}>Rec.: {recommender.name}</p>}
+              </div>
+            </div>
+            <button className="noc-btn" onClick={onClose} style={{ background: "transparent", color: "var(--muted)", padding: 4 }}><X size={18} /></button>
+          </div>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: 14, cursor: "pointer" }}>
+            <input type="checkbox" checked={notWatched} onChange={(e) => setNotWatched(e.target.checked)} />
+            No he visto esta película
+          </label>
+
+          {!notWatched && (
+            <React.Fragment>
+              <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>Tu valoración (obligatoria)</p>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button key={n} className={"noc-btn ticket-btn" + (rating === n ? " active" : "")} onClick={() => setRating(n)} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", fontSize: 13 }}>
+                    <Stars value={n} size={14} />
+                    <span>{RATING_LABELS[n - 1]}</span>
+                  </button>
+                ))}
+              </div>
+              <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>Opcional</p>
+              <div style={{ display: "flex", gap: 16, marginBottom: 18 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                  <input type="checkbox" checked={decepcion} onChange={(e) => setDecepcion(e.target.checked)} /> Decepción
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                  <input type="checkbox" checked={sorpresa} onChange={(e) => setSorpresa(e.target.checked)} /> Sorpresa
+                </label>
+              </div>
+            </React.Fragment>
+          )}
+
+          <button className="noc-btn" disabled={!canSave || saving} onClick={async () => { setSaving(true); await onSave({ notWatched, rating, decepcion, sorpresa }); setSaving(false); }} style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--accent)", color: "white", fontSize: 14 }}>
+            {saving ? "Guardando..." : existing ? "Actualizar voto" : "Guardar voto"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Panel de admin ----------
+function AdminArea(props) {
+  const { tab, setTab } = props;
+  const tabs = [
+    { id: "votar", label: "Votar", icon: Ticket },
+    { id: "semana", label: "Semana", icon: Trophy },
+    { id: "peliculas", label: "Películas", icon: Film },
+    { id: "usuarios", label: "Usuarios", icon: UsersIcon },
+    { id: "votos", label: "Votos", icon: ArrowUpDown },
+    { id: "estadisticas", label: "Estadísticas", icon: Sparkles },
+  ];
+  return (
+    <div>
+      <div style={{ position: "relative" }}>
+        <div style={{ display: "flex", gap: 4, padding: "14px 16px 0", borderBottom: "1px solid var(--border)", overflowX: "auto" }}>
+          {tabs.map((t) => (
+            <button key={t.id} className="noc-btn" onClick={() => setTab(t.id)} style={{ background: "transparent", color: tab === t.id ? "var(--accent-2)" : "var(--muted)", borderBottom: tab === t.id ? "2px solid var(--accent-2)" : "2px solid transparent", borderRadius: 0, padding: "0 4px 10px", marginRight: 14, display: "flex", alignItems: "center", gap: 5, fontSize: 12.5, whiteSpace: "nowrap", flexShrink: 0 }}>
+              <t.icon size={13} /> {t.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ position: "absolute", top: 0, right: 0, bottom: 1, width: 28, background: "linear-gradient(to right, transparent, var(--bg))", pointerEvents: "none" }} />
+      </div>
+      <div style={{ padding: tab === "votar" ? "0" : "20px" }}>
+        {tab === "votar" && (
+          <UserArea movies={props.movies} myVotes={props.votes.filter((v) => v.userId === props.currentUser.id)} onOpenVote={props.onOpenVote} users={props.users} weeklyPoll={props.weeklyPoll} currentUser={props.currentUser} onVoteWeekly={props.voteWeekly} />
+        )}
+        {tab === "semana" && <WeeklyTab {...props} />}
+        {tab === "peliculas" && <MoviesTab {...props} />}
+        {tab === "usuarios" && <UsersTab {...props} />}
+        {tab === "votos" && <VotosTab {...props} />}
+        {tab === "estadisticas" && <StatsTab {...props} />}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Película de la semana ----------
+function WeeklyPollVoter({ poll, currentUser, onVote }) {
+  const myVote = poll.votes.find((v) => v.userId === currentUser.id);
+  const totalVotes = poll.votes.length;
+
+  if (!poll.revealed) {
+    return (
+      <div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
+          {poll.candidates.map((c) => {
+            const selected = myVote && myVote.optionId === c.id;
+            return (
+              <button
+                key={c.id}
+                className={"noc-btn ticket-btn" + (selected ? " active" : "")}
+                onClick={() => onVote(c.id)}
+                style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", fontSize: 13, textAlign: "left" }}
+              >
+                <div style={{ width: 32 }}><Poster url={c.posterUrl} alt={c.name} /></div>
+                <span style={{ flex: 1 }}>{c.name}</span>
+                {selected && <CheckCircle2 size={16} color="white" />}
+              </button>
+            );
+          })}
+        </div>
+        <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>
+          {totalVotes} persona{totalVotes !== 1 ? "s" : ""} ya ha{totalVotes !== 1 ? "n" : ""} votado. El resultado se revelará más tarde.
+        </p>
+      </div>
+    );
+  }
+
+  const results = poll.candidates
+    .map((c) => ({ ...c, count: poll.votes.filter((v) => v.optionId === c.id).length }))
+    .sort((a, b) => b.count - a.count);
+  const winnerCount = results.length ? results[0].count : 0;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {results.map((c) => {
+        const pct = totalVotes ? Math.round((c.count / totalVotes) * 100) : 0;
+        const isWinner = c.count === winnerCount && winnerCount > 0;
+        return (
+          <div key={c.id} className="noc-card" style={{ padding: "10px 12px", display: "flex", alignItems: "center", gap: 10, border: isWinner ? "1px solid var(--accent-2)" : undefined }}>
+            <div style={{ width: 32 }}><Poster url={c.posterUrl} alt={c.name} /></div>
+            <div style={{ flex: 1 }}>
+              <p style={{ fontSize: 13, fontWeight: 600, margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
+                {isWinner && <Trophy size={13} color="var(--accent-2)" />} {c.name}
+              </p>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "2px 0 0" }}>{c.count} voto{c.count !== 1 ? "s" : ""} · {pct}%</p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function WeeklyTab({ weeklyPoll, currentUser, createWeeklyPoll, voteWeekly, revealWeeklyPoll, resetWeeklyPoll }) {
+  const [candidates, setCandidates] = useState([]);
+  const [name, setName] = useState("");
+  const [poster, setPoster] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
+  if (!weeklyPoll) {
+    return (
+      <div>
+        <div className="noc-card" style={{ padding: 16, marginBottom: 20 }}>
+          <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>NUEVA VOTACIÓN SEMANAL</p>
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 12px" }}>Añade al menos 2 candidatas para poder iniciar la votación.</p>
+          <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
+            <input className="noc-input" placeholder="Nombre de la película" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1, padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          </div>
+          <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster (opcional)" />
+          <button
+            className="noc-btn"
+            disabled={!name.trim()}
+            onClick={() => { setCandidates([...candidates, { id: uid(), name: name.trim(), posterUrl: poster.trim() }]); setName(""); setPoster(""); }}
+            style={{ padding: "9px 16px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 13, display: "flex", alignItems: "center", gap: 6, marginTop: 8 }}
+          >
+            <Plus size={15} /> Añadir candidata
+          </button>
+        </div>
+
+        {candidates.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
+            {candidates.map((c) => (
+              <div key={c.id} className="noc-card" style={{ padding: "8px 12px", display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ width: 28 }}><Poster url={c.posterUrl} alt={c.name} /></div>
+                <span style={{ flex: 1, fontSize: 13 }}>{c.name}</span>
+                <button className="noc-btn" onClick={() => setCandidates(candidates.filter((x) => x.id !== c.id))} style={{ background: "transparent", color: "var(--accent)", padding: 4 }}>
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <button
+          className="noc-btn"
+          disabled={candidates.length < 2 || busy}
+          onClick={async () => { setBusy(true); await createWeeklyPoll(candidates); setCandidates([]); setBusy(false); }}
+          style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--accent)", color: "white", fontSize: 14 }}
+        >
+          Iniciar votación
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <p className="noc-display" style={{ fontSize: 18, margin: "0 0 14px" }}>PELÍCULA DE LA SEMANA</p>
+      <WeeklyPollVoter poll={weeklyPoll} currentUser={currentUser} onVote={voteWeekly} />
+      <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+        {!weeklyPoll.revealed ? (
+          <button className="noc-btn" onClick={revealWeeklyPoll} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13 }}>
+            Desvelar resultado
+          </button>
+        ) : !confirmingReset ? (
+          <button className="noc-btn" onClick={() => setConfirmingReset(true)} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 13 }}>
+            Iniciar nueva votación
+          </button>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ fontSize: 12, color: "var(--accent)" }}>Esto borra la votación actual. ¿Seguro?</span>
+            <button className="noc-btn" onClick={async () => { await resetWeeklyPoll(); setConfirmingReset(false); }} style={{ background: "var(--accent)", color: "white", fontSize: 12, padding: "4px 10px", borderRadius: 6 }}>Sí, borrar</button>
+            <button className="noc-btn" onClick={() => setConfirmingReset(false)} style={{ background: "transparent", color: "var(--muted)", fontSize: 12 }}>Cancelar</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DeleteButton({ onConfirm, label = "Eliminar", size = 12 }) {
+  const [confirming, setConfirming] = useState(false);
+  if (confirming) {
+    return (
+      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <span style={{ fontSize: 11, color: "var(--accent)" }}>¿Seguro?</span>
+        <button className="noc-btn" onClick={onConfirm} style={{ background: "var(--accent)", color: "white", fontSize: 11, padding: "2px 8px", borderRadius: 5 }}>Sí</button>
+        <button className="noc-btn" onClick={() => setConfirming(false)} style={{ background: "transparent", color: "var(--muted)", fontSize: 11, padding: "2px 4px" }}>No</button>
+      </span>
+    );
+  }
+  return (
+    <button className="noc-btn" onClick={() => setConfirming(true)} style={{ background: "transparent", color: "var(--accent)", fontSize: 11, padding: 2, display: "flex", alignItems: "center", gap: 4 }}>
+      <Trash2 size={size} /> {label}
+    </button>
+  );
+}
+
+function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
+  const [name, setName] = useState("");
+  const [date, setDate] = useState("");
+  const [poster, setPoster] = useState("");
+  const [platform, setPlatform] = useState("");
+  const [recommendedBy, setRecommendedBy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "");
+
+  return (
+    <div>
+      <div className="noc-card" style={{ padding: 16, marginBottom: 20 }}>
+        <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>AÑADIR PELÍCULA</p>
+        <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr", marginBottom: 10 }}>
+          <input className="noc-input" placeholder="Nombre de la película" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13, gridColumn: "1 / -1" }} />
+          <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          <select className="noc-input" value={platform} onChange={(e) => setPlatform(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13 }}>
+            <option value="">Plataforma (opcional)</option>
+            {PLATFORM_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <select className="noc-input" value={recommendedBy} onChange={(e) => setRecommendedBy(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13, gridColumn: "1 / -1" }}>
+            <option value="">¿Quién la recomendó? (opcional)</option>
+            <option value={ALL_RECOMMENDER}>Todos</option>
+            {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster desde el móvil" />
+            <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+            <p style={{ fontSize: 10, color: "var(--muted)", margin: "4px 0 0" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
+          </div>
+        </div>
+        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await addMovie({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); setName(""); setDate(""); setPoster(""); setPlatform(""); setRecommendedBy(""); setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+          <Plus size={15} /> Añadir
+        </button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 14 }}>
+        {movies.map((m) =>
+          editingId === m.id ? (
+            <EditMovieCard key={m.id} movie={m} users={users} onCancel={() => setEditingId(null)} onSave={async (updates) => { await updateMovie(m.id, updates); setEditingId(null); }} />
+          ) : (
+            <div key={m.id} className="noc-card" style={{ padding: 8 }}>
+              <Poster url={m.posterUrl} alt={m.name} />
+              <p style={{ fontSize: 12, fontWeight: 600, margin: "6px 0 2px" }}>{m.name}</p>
+              {m.dateWatched && <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 2px" }}>{m.dateWatched}</p>}
+              {m.platform && <p style={{ fontSize: 10, color: "var(--accent-2)", margin: "0 0 2px" }}>{m.platform}</p>}
+              {m.recommendedBy && userName(m.recommendedBy) && <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 6px" }}>Rec.: {userName(m.recommendedBy)}</p>}
+              <div style={{ display: "flex", gap: 10 }}>
+                <button className="noc-btn" onClick={() => setEditingId(m.id)} style={{ background: "transparent", color: "var(--accent-2)", fontSize: 11, padding: 2, display: "flex", alignItems: "center", gap: 4 }}>
+                  <Pencil size={12} /> Editar
+                </button>
+                <DeleteButton onConfirm={() => deleteMovie(m.id)} />
+              </div>
+            </div>
+          )
+        )}
+      </div>
+    </div>
+  );
+}
+
+function EditMovieCard({ movie, users, onSave, onCancel }) {
+  const [name, setName] = useState(movie.name);
+  const [date, setDate] = useState(movie.dateWatched || "");
+  const [poster, setPoster] = useState(movie.posterUrl || "");
+  const [platform, setPlatform] = useState(movie.platform || "");
+  const [recommendedBy, setRecommendedBy] = useState(movie.recommendedBy || "");
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div className="noc-card" style={{ padding: 10, border: "1px solid var(--accent-2)" }}>
+      <Poster url={poster} alt={name} />
+      <input className="noc-input" value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, margin: "8px 0 6px" }} />
+      <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 6 }} />
+      <select className="noc-input" value={platform} onChange={(e) => setPlatform(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 6 }}>
+        <option value="">Plataforma (opcional)</option>
+        {PLATFORM_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
+      </select>
+      <select className="noc-input" value={recommendedBy} onChange={(e) => setRecommendedBy(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 6 }}>
+        <option value="">¿Quién la recomendó?</option>
+        <option value={ALL_RECOMMENDER}>Todos</option>
+        {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+      </select>
+      <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster" />
+      <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 2 }} />
+      <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 8px" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await onSave({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); setBusy(false); }} style={{ flex: 1, padding: "6px 8px", borderRadius: 6, background: "var(--accent)", color: "white", fontSize: 11 }}>Guardar</button>
+        <button className="noc-btn" onClick={onCancel} style={{ flex: 1, padding: "6px 8px", borderRadius: 6, background: "var(--surface-2)", color: "var(--muted)", fontSize: 11 }}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+function buildCsv(movies, users, votes) {
+  const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "Desconocido");
+  const rows = [["Película", "Fecha vista", "Plataforma", "Recomendada por", "Usuario", "Valoración (1-5)", "Decepción", "Sorpresa", "No vista"]];
+  for (const movie of movies) {
+    const movieVotes = votes.filter((v) => v.movieId === movie.id);
+    const platform = movie.platform || "";
+    const recommender = movie.recommendedBy ? userName(movie.recommendedBy) : "";
+    if (movieVotes.length === 0) {
+      rows.push([movie.name, movie.dateWatched || "", platform, recommender, "", "", "", "", ""]);
+      continue;
+    }
+    for (const v of movieVotes) {
+      rows.push([movie.name, movie.dateWatched || "", platform, recommender, userName(v.userId), v.notWatched ? "" : (v.rating != null ? v.rating : ""), v.notWatched ? "" : (v.decepcion ? "Sí" : "No"), v.notWatched ? "" : (v.sorpresa ? "Sí" : "No"), v.notWatched ? "Sí" : "No"]);
+    }
+  }
+  const escape = (val) => {
+    const s = String(val == null ? "" : val);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return rows.map((r) => r.map(escape).join(",")).join("\n");
+}
+
+function downloadCsv(movies, users, votes) {
+  const csv = buildCsv(movies, users, votes);
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "noche-de-cine-" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function UsersTab({ users, addUser, deleteUser, currentUser, resetApp, movies, votes }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
+  return (
+    <div>
+      <div className="noc-card" style={{ padding: 16, marginBottom: 20 }}>
+        <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>AÑADIR USUARIO</p>
+        <div style={{ display: "flex", gap: 10 }}>
+          <input className="noc-input" placeholder="Nombre" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1, padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await addUser(name); setName(""); setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+            <Plus size={15} /> Crear
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {users.map((u) => (
+          <div key={u.id} className="noc-card" style={{ padding: "10px 14px", display: "flex", alignItems: "center", gap: 10 }}>
+            <Avatar name={u.name} avatarUrl={u.avatarUrl} size={30} />
+            <span style={{ fontSize: 14, fontWeight: 600, flex: 1 }}>{u.name}</span>
+            {u.isAdmin && <span style={{ fontSize: 10, color: "var(--accent-2)" }}>ADMIN</span>}
+            {u.id !== currentUser.id && <DeleteButton onConfirm={() => deleteUser(u.id)} label="" size={15} />}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ marginTop: 28, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+        <button className="noc-btn" onClick={() => downloadCsv(movies, users, votes)} style={{ background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 12, padding: "8px 14px", borderRadius: 7, display: "flex", alignItems: "center", gap: 6, marginBottom: 16 }}>
+          <Download size={14} /> Exportar todos los datos (CSV)
+        </button>
+      </div>
+
+      <div style={{ paddingTop: 4, borderTop: "1px solid var(--border)" }}>
+        {!confirmingReset ? (
+          <button className="noc-btn" onClick={() => setConfirmingReset(true)} style={{ background: "transparent", color: "var(--muted)", fontSize: 12 }}>Restablecer toda la app</button>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ fontSize: 12, color: "var(--accent)" }}>Esto borra usuarios, películas y votos. ¿Seguro?</span>
+            <button className="noc-btn" onClick={resetApp} style={{ background: "var(--accent)", color: "white", fontSize: 12, padding: "4px 10px", borderRadius: 6 }}>Sí, borrar</button>
+            <button className="noc-btn" onClick={() => setConfirmingReset(false)} style={{ background: "transparent", color: "var(--muted)", fontSize: 12 }}>Cancelar</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StatsTab({ movies, users, votes }) {
+  const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "—");
+  const userAvatar = (id) => (users.find((u) => u.id === id) || {}).avatarUrl;
+
+  const voterStats = useMemo(() => {
+    const byUser = {};
+    for (const v of votes) {
+      if (v.notWatched || !v.rating) continue;
+      if (!byUser[v.userId]) byUser[v.userId] = { sum: 0, count: 0 };
+      byUser[v.userId].sum += v.rating;
+      byUser[v.userId].count += 1;
+    }
+    const list = Object.entries(byUser).map(([userId, s]) => ({ userId, avg: s.sum / s.count, count: s.count })).filter((u) => u.count >= 2);
+    if (list.length === 0) return null;
+    const generous = [...list].sort((a, b) => b.avg - a.avg)[0];
+    const harsh = [...list].sort((a, b) => a.avg - b.avg)[0];
+    return { generous, harsh };
+  }, [votes]);
+
+  const bestByYear = useMemo(() => {
+    const groups = {};
+    for (const movie of movies) {
+      const movieVotes = votes.filter((v) => v.movieId === movie.id && !v.notWatched && v.rating);
+      if (movieVotes.length === 0) continue;
+      const avg = movieVotes.reduce((s, v) => s + v.rating, 0) / movieVotes.length;
+      const year = movie.dateWatched ? movie.dateWatched.slice(0, 4) : "Sin fecha";
+      if (!groups[year] || avg > groups[year].avg) groups[year] = { movie, avg };
+    }
+    return Object.entries(groups).sort((a, b) => b[0].localeCompare(a[0])).map(([year, data]) => ({ year, ...data }));
+  }, [movies, votes]);
+
+  const totals = useMemo(() => {
+    const votesCast = votes.filter((v) => !v.notWatched && v.rating).length;
+    return { totalMovies: movies.length, votesCast };
+  }, [movies, votes]);
+
+  const topPlatform = useMemo(() => {
+    const counts = {};
+    for (const m of movies) { if (!m.platform) continue; counts[m.platform] = (counts[m.platform] || 0) + 1; }
+    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    return entries.length ? { platform: entries[0][0], count: entries[0][1] } : null;
+  }, [movies]);
+
+  const mostDecepcion = useMemo(() => {
+    let best = null;
+    for (const movie of movies) {
+      const count = votes.filter((v) => v.movieId === movie.id && v.decepcion).length;
+      if (count > 0 && (!best || count > best.count)) best = { movie, count };
+    }
+    return best;
+  }, [movies, votes]);
+
+  const mostSorpresa = useMemo(() => {
+    let best = null;
+    for (const movie of movies) {
+      const count = votes.filter((v) => v.movieId === movie.id && v.sorpresa).length;
+      if (count > 0 && (!best || count > best.count)) best = { movie, count };
+    }
+    return best;
+  }, [movies, votes]);
+
+  const bestRecommender = useMemo(() => {
+    const byUser = {};
+    for (const movie of movies) {
+      if (!movie.recommendedBy) continue;
+      const movieVotes = votes.filter((v) => v.movieId === movie.id && !v.notWatched && v.rating);
+      for (const v of movieVotes) {
+        if (!byUser[movie.recommendedBy]) byUser[movie.recommendedBy] = { sum: 0, count: 0 };
+        byUser[movie.recommendedBy].sum += v.rating;
+        byUser[movie.recommendedBy].count += 1;
+      }
+    }
+    const list = Object.entries(byUser).map(([userId, s]) => ({ userId, avg: s.sum / s.count, count: s.count })).filter((u) => u.count >= 2);
+    return list.length ? list.sort((a, b) => b.avg - a.avg)[0] : null;
+  }, [movies, votes]);
+
+  const mostActiveVoter = useMemo(() => {
+    const counts = {};
+    for (const v of votes) { if (v.notWatched || !v.rating) continue; counts[v.userId] = (counts[v.userId] || 0) + 1; }
+    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    return entries.length ? { userId: entries[0][0], count: entries[0][1] } : null;
+  }, [votes]);
+
+  const mostSkipper = useMemo(() => {
+    const counts = {};
+    for (const v of votes) { if (!v.notWatched) continue; counts[v.userId] = (counts[v.userId] || 0) + 1; }
+    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    return entries.length ? { userId: entries[0][0], count: entries[0][1] } : null;
+  }, [votes]);
+
+  const hasAnyStats = voterStats || bestByYear.length > 0 || topPlatform || mostDecepcion || mostSorpresa || bestRecommender || mostActiveVoter || mostSkipper;
+
+  if (!hasAnyStats) {
+    return <p style={{ color: "var(--muted)", fontSize: 13, textAlign: "center", padding: 30 }}>Todavía no hay suficientes votos para calcular estadísticas.</p>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div className="noc-card" style={{ padding: 16, display: "flex", alignItems: "center", gap: 20 }}>
+        <div style={{ textAlign: "center", flex: 1 }}>
+          <p className="noc-display" style={{ fontSize: 26, color: "var(--accent-2)", margin: 0 }}>{totals.totalMovies}</p>
+          <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>películas en total</p>
+        </div>
+        <div style={{ width: 1, height: 36, background: "var(--border)" }} />
+        <div style={{ textAlign: "center", flex: 1 }}>
+          <p className="noc-display" style={{ fontSize: 26, color: "var(--accent-2)", margin: 0 }}>{totals.votesCast}</p>
+          <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>votos emitidos</p>
+        </div>
+      </div>
+
+      {voterStats && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+            <Smile size={22} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+            <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>El más generoso</p>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+              <Avatar name={userName(voterStats.generous.userId)} avatarUrl={userAvatar(voterStats.generous.userId)} size={28} />
+              <span style={{ fontSize: 14, fontWeight: 600 }}>{userName(voterStats.generous.userId)}</span>
+            </div>
+            <p className="noc-display" style={{ fontSize: 22, color: "var(--accent-2)", margin: "8px 0 0" }}>{voterStats.generous.avg.toFixed(1)}</p>
+          </div>
+          <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+            <Frown size={22} color="var(--accent)" style={{ margin: "0 auto 8px" }} />
+            <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>El más duro</p>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+              <Avatar name={userName(voterStats.harsh.userId)} avatarUrl={userAvatar(voterStats.harsh.userId)} size={28} />
+              <span style={{ fontSize: 14, fontWeight: 600 }}>{userName(voterStats.harsh.userId)}</span>
+            </div>
+            <p className="noc-display" style={{ fontSize: 22, color: "var(--accent)", margin: "8px 0 0" }}>{voterStats.harsh.avg.toFixed(1)}</p>
+          </div>
+        </div>
+      )}
+
+      {(mostActiveVoter || mostSkipper) && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          {mostActiveVoter && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <CheckCircle2 size={22} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>El más participativo</p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <Avatar name={userName(mostActiveVoter.userId)} avatarUrl={userAvatar(mostActiveVoter.userId)} size={28} />
+                <span style={{ fontSize: 14, fontWeight: 600 }}>{userName(mostActiveVoter.userId)}</span>
+              </div>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "8px 0 0" }}>{mostActiveVoter.count} votos</p>
+            </div>
+          )}
+          {mostSkipper && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <Ghost size={22} color="var(--muted)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>El que más se las salta</p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <Avatar name={userName(mostSkipper.userId)} avatarUrl={userAvatar(mostSkipper.userId)} size={28} />
+                <span style={{ fontSize: 14, fontWeight: 600 }}>{userName(mostSkipper.userId)}</span>
+              </div>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "8px 0 0" }}>{mostSkipper.count} sin ver</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(topPlatform || bestRecommender) && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          {topPlatform && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <Tv size={22} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>Plataforma favorita</p>
+              <p style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>{topPlatform.platform}</p>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 0" }}>{topPlatform.count} película{topPlatform.count !== 1 ? "s" : ""}</p>
+            </div>
+          )}
+          {bestRecommender && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <Award size={22} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>Mejor recomendando</p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <Avatar name={userName(bestRecommender.userId)} avatarUrl={userAvatar(bestRecommender.userId)} size={28} />
+                <span style={{ fontSize: 14, fontWeight: 600 }}>{userName(bestRecommender.userId)}</span>
+              </div>
+              <p className="noc-display" style={{ fontSize: 20, color: "var(--accent-2)", margin: "6px 0 0" }}>{bestRecommender.avg.toFixed(1)}</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(mostDecepcion || mostSorpresa) && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          {mostDecepcion && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <ThumbsDown size={22} color="var(--accent)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>La que más decepcionó</p>
+              <p style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>{mostDecepcion.movie.name}</p>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 0" }}>{mostDecepcion.count} decepción(es)</p>
+            </div>
+          )}
+          {mostSorpresa && (
+            <div className="noc-card" style={{ padding: 16, textAlign: "center" }}>
+              <ThumbsUp size={22} color="var(--accent-2)" style={{ margin: "0 auto 8px" }} />
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 8px", textTransform: "uppercase", letterSpacing: 0.5 }}>La que más sorprendió</p>
+              <p style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>{mostSorpresa.movie.name}</p>
+              <p style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 0" }}>{mostSorpresa.count} sorpresa(s)</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {bestByYear.length > 0 && (
+        <div>
+          <p style={{ fontSize: 11, color: "var(--muted)", margin: "0 0 10px", textTransform: "uppercase", letterSpacing: 0.5, display: "flex", alignItems: "center", gap: 6 }}>
+            <Trophy size={13} color="var(--accent-2)" /> Mejor película por año
+          </p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {bestByYear.map(({ year, movie, avg }) => (
+              <div key={year} className="noc-card" style={{ padding: "10px 14px", display: "flex", alignItems: "center", gap: 12 }}>
+                <span className="noc-display" style={{ fontSize: 16, color: "var(--accent-2)", width: 48 }}>{year}</span>
+                <div style={{ width: 30 }}><Poster url={movie.posterUrl} alt="" /></div>
+                <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{movie.name}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <Star size={13} fill="var(--accent-2)" color="var(--accent-2)" />
+                  <span style={{ fontSize: 13, fontWeight: 700, color: "var(--accent-2)" }}>{avg.toFixed(1)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VotosTab({ movies, users, votesByMovie }) {
+  const [sortBy, setSortBy] = useState("avgDesc");
+  const [expanded, setExpanded] = useState(null);
+  const [selectedYear, setSelectedYear] = useState(null);
+  const [onlyFourPlus, setOnlyFourPlus] = useState(false);
+
+  const rows = useMemo(() => {
+    return movies.map((movie) => {
+      const vs = votesByMovie[movie.id] || [];
+      const rated = vs.filter((v) => !v.notWatched && v.rating);
+      const avg = rated.length ? rated.reduce((s, v) => s + v.rating, 0) / rated.length : null;
+      const decepciones = vs.filter((v) => v.decepcion).length;
+      const sorpresas = vs.filter((v) => v.sorpresa).length;
+      const notWatchedCount = vs.filter((v) => v.notWatched).length;
+      return { movie, votes: vs, avg, decepciones, sorpresas, notWatchedCount, ratedCount: rated.length };
+    });
+  }, [movies, votesByMovie]);
+
+  const filteredRows = useMemo(() => (onlyFourPlus ? rows.filter((r) => r.ratedCount >= 4) : rows), [rows, onlyFourPlus]);
+
+  const sorted = useMemo(() => {
+    const copy = [...filteredRows];
+    switch (sortBy) {
+      case "avgDesc": return copy.sort((a, b) => (b.avg ?? -1) - (a.avg ?? -1));
+      case "avgAsc": return copy.sort((a, b) => (a.avg ?? 6) - (b.avg ?? 6));
+      case "decepciones": return copy.sort((a, b) => b.decepciones - a.decepciones);
+      case "sorpresas": return copy.sort((a, b) => b.sorpresas - a.sorpresas);
+      default: return copy;
+    }
+  }, [filteredRows, sortBy]);
+
+  const groupedByYear = useMemo(() => {
+    const groups = {};
+    for (const row of sorted) {
+      const year = row.movie.dateWatched ? row.movie.dateWatched.slice(0, 4) : "Sin fecha";
+      if (!groups[year]) groups[year] = [];
+      groups[year].push(row);
+    }
+    const years = Object.keys(groups).filter((y) => y !== "Sin fecha").sort((a, b) => b.localeCompare(a));
+    if (groups["Sin fecha"]) years.push("Sin fecha");
+    return years.map((year) => ({ year, rows: groups[year] }));
+  }, [sorted]);
+
+  const availableYears = groupedByYear.map((g) => g.year);
+  const activeYear = selectedYear && availableYears.includes(selectedYear) ? selectedYear : availableYears[0];
+  const currentGroup = groupedByYear.find((g) => g.year === activeYear);
+
+  const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "—");
+  const userAvatar = (id) => (users.find((u) => u.id === id) || {}).avatarUrl;
+
+  const sortOptions = [
+    { id: "avgDesc", label: "Mejor valorada" },
+    { id: "avgAsc", label: "Peor valorada" },
+    { id: "decepciones", label: "Más decepciones" },
+    { id: "sorpresas", label: "Más sorpresas" },
+  ];
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+        {sortOptions.map((o) => (
+          <button key={o.id} className="noc-btn" onClick={() => setSortBy(o.id)} style={{ padding: "6px 12px", borderRadius: 20, fontSize: 12, background: sortBy === o.id ? "var(--accent)" : "var(--surface-2)", color: sortBy === o.id ? "white" : "var(--muted)", border: "1px solid var(--border)" }}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+
+      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: 18, cursor: "pointer", color: "var(--muted)" }}>
+        <input type="checkbox" checked={onlyFourPlus} onChange={(e) => setOnlyFourPlus(e.target.checked)} />
+        Ver solo películas votadas por al menos 4 usuarios
+      </label>
+
+      {availableYears.length > 1 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 18 }}>
+          {availableYears.map((year) => (
+            <button key={year} className="noc-btn" onClick={() => setSelectedYear(year)} style={{ padding: "5px 14px", borderRadius: 6, fontSize: 13, fontFamily: "'Bebas Neue', sans-serif", letterSpacing: 0.5, background: activeYear === year ? "var(--accent-2)" : "var(--surface-2)", color: activeYear === year ? "var(--bg)" : "var(--muted)", border: "1px solid var(--border)" }}>
+              {year}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {((currentGroup && currentGroup.rows) || []).map((row) => {
+          const isOpen = expanded === row.movie.id;
+          return (
+            <div key={row.movie.id} className="noc-card" style={{ overflow: "hidden" }}>
+              <button className="noc-btn" onClick={() => setExpanded(isOpen ? null : row.movie.id)} style={{ width: "100%", background: "transparent", padding: 14, display: "flex", alignItems: "center", gap: 12, color: "var(--text)" }}>
+                <div style={{ width: 36 }}><Poster url={row.movie.posterUrl} alt="" /></div>
+                <div style={{ flex: 1, textAlign: "left" }}>
+                  <p style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>{row.movie.name}</p>
+                  <p style={{ fontSize: 11, color: "var(--muted)", margin: "2px 0 0" }}>
+                    {row.ratedCount} voto{row.ratedCount !== 1 ? "s" : ""} · {row.decepciones} decepción(es) · {row.sorpresas} sorpresa(s)
+                    {row.notWatchedCount ? " · " + row.notWatchedCount + " sin ver" : ""}
+                  </p>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {row.avg !== null ? (
+                    <React.Fragment>
+                      <Star size={15} fill="var(--accent-2)" color="var(--accent-2)" />
+                      <span className="noc-display" style={{ fontSize: 18, color: "var(--accent-2)" }}>{row.avg.toFixed(1)}</span>
+                    </React.Fragment>
+                  ) : (
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>Sin votos</span>
+                  )}
+                  {isOpen ? <ChevronUp size={16} color="var(--muted)" /> : <ChevronDown size={16} color="var(--muted)" />}
+                </div>
+              </button>
+              {isOpen && (
+                <div style={{ padding: "0 14px 14px", borderTop: "1px solid var(--border)" }}>
+                  {row.votes.length === 0 && <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 10 }}>Nadie ha votado todavía.</p>}
+                  {row.votes.map((v) => (
+                    <div key={v.userId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                      <Avatar name={userName(v.userId)} avatarUrl={userAvatar(v.userId)} size={24} />
+                      <span style={{ fontSize: 12, flex: 1 }}>{userName(v.userId)}</span>
+                      {v.notWatched ? (
+                        <span style={{ fontSize: 11, color: "var(--muted)" }}>No la vio</span>
+                      ) : (
+                        <React.Fragment>
+                          <Stars value={v.rating} size={12} />
+                          {v.decepcion && <span style={{ fontSize: 10, color: "var(--accent)" }}>Decepción</span>}
+                          {v.sorpresa && <span style={{ fontSize: 10, color: "var(--accent-2)" }}>Sorpresa</span>}
+                        </React.Fragment>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {groupedByYear.length === 0 && (
+          <p style={{ color: "var(--muted)", fontSize: 13, textAlign: "center", padding: 30 }}>
+            {onlyFourPlus ? "Ninguna película tiene todavía 4 o más votos." : "Añade películas para empezar a ver votaciones."}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+<script>
+  (function () {
+    var source = document.getElementById("app-source").textContent;
+    var output = Babel.transform(source, {
+      presets: [["react", { runtime: "classic" }]],
+    }).code;
+    var script = document.createElement("script");
+    script.text = output;
+    document.body.appendChild(script);
+  })();
+</script>
+</body>
+</html>
