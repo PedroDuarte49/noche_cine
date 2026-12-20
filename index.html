@@ -122,6 +122,15 @@ async function loadKey(key, fallback) {
   }
 }
 
+// Igual que loadKey, pero NO esconde los errores de red: si falla, lanza la excepción.
+// Así la app puede distinguir "no existe" de "no he podido leerlo".
+async function loadKeyStrict(key, fallback) {
+  const snap = await db.collection(COLLECTION).doc(key).get();
+  if (!snap.exists) return fallback;
+  const data = snap.data();
+  return data.items !== undefined ? data.items : fallback;
+}
+
 async function saveKey(key, value) {
   try {
     await db.collection(COLLECTION).doc(key).set({ items: value });
@@ -140,11 +149,83 @@ async function deleteKey(key) {
   }
 }
 
+// Lee-modifica-escribe de forma atómica (evita pisar cambios de otros dispositivos)
+async function mutateDoc(key, fallback, mutator) {
+  const docRef = db.collection(COLLECTION).doc(key);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    const current = snap.exists && snap.data().items !== undefined ? snap.data().items : fallback;
+    const updated = mutator(current);
+    tx.set(docRef, { items: updated });
+    return updated;
+  });
+}
+
+// ---------- Películas: un documento por película (evita el límite de 1 MB por documento) ----------
+const MOVIE_PREFIX = "movie_";
+
+function movieDocRef(id) {
+  return db.collection(COLLECTION).doc(MOVIE_PREFIX + id);
+}
+
+async function fetchMovieDocs() {
+  const fp = firebase.firestore.FieldPath.documentId();
+  const snap = await db
+    .collection(COLLECTION)
+    .where(fp, ">=", MOVIE_PREFIX)
+    .where(fp, "<", MOVIE_PREFIX + "\uf8ff")
+    .get();
+  return snap.docs
+    .map((d) => d.data())
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+// Carga las películas; si todavía existe el documento antiguo único, las migra primero.
+async function loadAllMovies() {
+  let legacy = null;
+  try {
+    legacy = await loadKey(KEYS.MOVIES, null);
+  } catch (e) {}
+  if (Array.isArray(legacy) && legacy.length > 0) {
+    try {
+      const now = Date.now();
+      const batch = db.batch();
+      legacy.forEach((m, i) => {
+        batch.set(movieDocRef(m.id), { ...m, createdAt: m.createdAt || now - i });
+      });
+      await batch.commit();
+      await deleteKey(KEYS.MOVIES);
+    } catch (e) {
+      console.error("No se pudo migrar el documento antiguo de películas", e);
+      return legacy; // al menos las mostramos
+    }
+  }
+  try {
+    return await fetchMovieDocs();
+  } catch (e) {
+    console.error("Error cargando películas", e);
+    return Array.isArray(legacy) ? legacy : [];
+  }
+}
+
+async function deleteAllMovies() {
+  try {
+    const docs = await fetchMovieDocs();
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = db.batch();
+      docs.slice(i, i + 400).forEach((m) => batch.delete(movieDocRef(m.id)));
+      await batch.commit();
+    }
+  } catch (e) {
+    console.error("Error borrando películas", e);
+  }
+}
+
 function uid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
-function compressImageFile(file, maxDim = 500, quality = 0.75) {
+function compressImageFile(file, maxDim = 400, quality = 0.7) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
@@ -288,7 +369,7 @@ function Stars({ value, size = 16 }) {
   );
 }
 
-function ImagePicker({ value, onChange, maxDim = 500, label = "Subir foto" }) {
+function ImagePicker({ value, onChange, maxDim = 400, label = "Subir foto" }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const inputId = useMemo(() => "img-" + uid(), []);
@@ -344,15 +425,17 @@ function App() {
   const [error, setError] = useState("");
   const [weeklyPoll, setWeeklyPoll] = useState(null);
 
-  useEffect(() => {
-    (async () => {
-      const existingUsers = await loadKey(KEYS.USERS, null);
+  async function initialLoad() {
+    setPhase("loading");
+    try {
+      // Si falla la lectura (sin red, etc.) se lanza el error: nunca se confunde con "no hay usuarios".
+      const existingUsers = await loadKeyStrict(KEYS.USERS, null);
       if (!existingUsers || existingUsers.length === 0) {
         setPhase("setup");
         return;
       }
       setUsers(existingUsers);
-      const [m, v, wp] = await Promise.all([loadKey(KEYS.MOVIES, []), loadKey(KEYS.VOTES, []), loadKey(KEYS.WEEKLY_POLL, null)]);
+      const [m, v, wp] = await Promise.all([loadAllMovies(), loadKeyStrict(KEYS.VOTES, []), loadKeyStrict(KEYS.WEEKLY_POLL, null)]);
       setMovies(m);
       setVotes(v);
       setWeeklyPoll(wp);
@@ -365,17 +448,38 @@ function App() {
       } else {
         setPhase("login");
       }
-    })();
+    } catch (e) {
+      console.error("Error en la carga inicial", e);
+      setPhase("loadError");
+    }
+  }
+
+  useEffect(() => {
+    initialLoad();
   }, []);
 
   async function createAdmin(name) {
     const admin = { id: uid(), name: name.trim(), isAdmin: true };
-    const ok = await saveKey(KEYS.USERS, [admin]);
-    if (!ok) {
-      setError("No se pudo guardar. Inténtalo de nuevo.");
+    // Doble seguridad: solo se crea el admin si de verdad no existen usuarios en la base de datos.
+    try {
+      const docRef = db.collection(COLLECTION).doc(KEYS.USERS);
+      const created = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        const cur = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : [];
+        if (cur.length > 0) return false;
+        tx.set(docRef, { items: [admin] });
+        return true;
+      });
+      if (!created) {
+        setError("");
+        await initialLoad();
+        return;
+      }
+    } catch (e) {
+      console.error("Error creando el administrador", e);
+      setError("No se pudo guardar. Comprueba la conexión e inténtalo de nuevo.");
       return;
     }
-    await saveKey(KEYS.MOVIES, []);
     await saveKey(KEYS.VOTES, []);
     setUsers([admin]);
     setMovies([]);
@@ -385,46 +489,69 @@ function App() {
     setPhase("app");
   }
 
+  function reportSaveError(what, e) {
+    console.error("Error al guardar: " + what, e);
+    alert("No se pudo guardar (" + what + "). Comprueba la conexión e inténtalo de nuevo. Si vuelve a pasar, avisa al administrador.");
+  }
+
   async function addUser(name) {
     const newUser = { id: uid(), name: name.trim(), isAdmin: false };
-    const next = [...users, newUser];
-    setUsers(next);
-    await saveKey(KEYS.USERS, next);
+    try {
+      const next = await mutateDoc(KEYS.USERS, [], (cur) => [...cur, newUser]);
+      setUsers(next);
+      return true;
+    } catch (e) {
+      reportSaveError("usuario", e);
+      return false;
+    }
   }
 
   async function deleteUser(id) {
-    const next = users.filter((u) => u.id !== id);
-    setUsers(next);
-    await saveKey(KEYS.USERS, next);
-    const nextVotes = votes.filter((v) => v.userId !== id);
-    setVotes(nextVotes);
-    await saveKey(KEYS.VOTES, nextVotes);
+    try {
+      const nextUsers = await mutateDoc(KEYS.USERS, [], (cur) => cur.filter((u) => u.id !== id));
+      setUsers(nextUsers);
+      const nextVotes = await mutateDoc(KEYS.VOTES, [], (cur) => cur.filter((v) => v.userId !== id));
+      setVotes(nextVotes);
+    } catch (e) {
+      reportSaveError("borrar usuario", e);
+    }
   }
 
   async function addMovie(movie) {
-    const newMovie = { id: uid(), ...movie };
-    const next = [newMovie, ...movies];
-    setMovies(next);
-    await saveKey(KEYS.MOVIES, next);
+    const newMovie = { id: uid(), createdAt: Date.now(), ...movie };
+    try {
+      await movieDocRef(newMovie.id).set(newMovie);
+      setMovies((prev) => [newMovie, ...prev]);
+      return true;
+    } catch (e) {
+      reportSaveError("película", e);
+      return false;
+    }
   }
 
   async function updateMovie(id, updates) {
-    const next = movies.map((m) => (m.id === id ? { ...m, ...updates } : m));
-    setMovies(next);
-    await saveKey(KEYS.MOVIES, next);
+    try {
+      await movieDocRef(id).set(updates, { merge: true });
+      setMovies((prev) => prev.map((m) => (m.id === id ? { ...m, ...updates } : m)));
+      return true;
+    } catch (e) {
+      reportSaveError("editar película", e);
+      return false;
+    }
   }
 
   async function deleteMovie(id) {
-    const next = movies.filter((m) => m.id !== id);
-    setMovies(next);
-    await saveKey(KEYS.MOVIES, next);
-    const nextVotes = votes.filter((v) => v.movieId !== id);
-    setVotes(nextVotes);
-    await saveKey(KEYS.VOTES, nextVotes);
+    try {
+      await movieDocRef(id).delete();
+      setMovies((prev) => prev.filter((m) => m.id !== id));
+      const nextVotes = await mutateDoc(KEYS.VOTES, [], (cur) => cur.filter((v) => v.movieId !== id));
+      setVotes(nextVotes);
+    } catch (e) {
+      reportSaveError("borrar película", e);
+    }
   }
 
   async function upsertVote(movieId, payload) {
-    const existingIdx = votes.findIndex((v) => v.movieId === movieId && v.userId === currentUser.id);
     const record = {
       movieId,
       userId: currentUser.id,
@@ -434,15 +561,27 @@ function App() {
       notWatched: payload.notWatched,
       updatedAt: Date.now(),
     };
-    let next;
-    if (existingIdx >= 0) {
-      next = [...votes];
-      next[existingIdx] = record;
-    } else {
-      next = [...votes, record];
+    try {
+      const docRef = db.collection(COLLECTION).doc(KEYS.VOTES);
+      const next = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        const current = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : [];
+        const idx = current.findIndex((v) => v.movieId === movieId && v.userId === currentUser.id);
+        let updated;
+        if (idx >= 0) {
+          updated = [...current];
+          updated[idx] = record;
+        } else {
+          updated = [...current, record];
+        }
+        tx.set(docRef, { items: updated });
+        return updated;
+      });
+      setVotes(next);
+    } catch (e) {
+      console.error("Error al guardar el voto", e);
+      throw e;
     }
-    setVotes(next);
-    await saveKey(KEYS.VOTES, next);
   }
 
   async function createWeeklyPoll(candidates) {
@@ -452,12 +591,23 @@ function App() {
   }
 
   async function voteWeekly(optionId) {
-    if (!weeklyPoll) return;
-    const nextVotes = weeklyPoll.votes.filter((v) => v.userId !== currentUser.id);
-    nextVotes.push({ userId: currentUser.id, optionId });
-    const next = { ...weeklyPoll, votes: nextVotes };
-    setWeeklyPoll(next);
-    await saveKey(KEYS.WEEKLY_POLL, next);
+    try {
+      const docRef = db.collection(COLLECTION).doc(KEYS.WEEKLY_POLL);
+      const next = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) return null;
+        const current = snap.data().items;
+        const nextVotes = current.votes.filter((v) => v.userId !== currentUser.id);
+        nextVotes.push({ userId: currentUser.id, optionId });
+        const updated = { ...current, votes: nextVotes };
+        tx.set(docRef, { items: updated });
+        return updated;
+      });
+      if (next) setWeeklyPoll(next);
+    } catch (e) {
+      console.error("Error al votar en la semanal", e);
+      throw e;
+    }
   }
 
   async function revealWeeklyPoll() {
@@ -473,14 +623,18 @@ function App() {
   }
 
   async function updateAvatar(avatarUrl) {
-    const next = users.map((u) => (u.id === currentUser.id ? { ...u, avatarUrl } : u));
-    setUsers(next);
-    await saveKey(KEYS.USERS, next);
-    setCurrentUser((prev) => ({ ...prev, avatarUrl }));
+    try {
+      const next = await mutateDoc(KEYS.USERS, [], (cur) => cur.map((u) => (u.id === currentUser.id ? { ...u, avatarUrl } : u)));
+      setUsers(next);
+      setCurrentUser((prev) => ({ ...prev, avatarUrl }));
+    } catch (e) {
+      reportSaveError("foto de perfil", e);
+    }
   }
 
   async function resetApp() {
-    await Promise.all([deleteKey(KEYS.USERS), deleteKey(KEYS.MOVIES), deleteKey(KEYS.VOTES)]);
+    await Promise.all([deleteKey(KEYS.USERS), deleteKey(KEYS.MOVIES), deleteKey(KEYS.VOTES), deleteKey(KEYS.WEEKLY_POLL), deleteAllMovies()]);
+    setWeeklyPoll(null);
     setUsers([]);
     setMovies([]);
     setVotes([]);
@@ -502,6 +656,24 @@ function App() {
       <div className="noc-root" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
         <GlobalStyle />
         <Loader2 size={28} color="var(--accent-2)" />
+      </div>
+    );
+  }
+
+  if (phase === "loadError") {
+    return (
+      <div className="noc-root" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh", padding: 24 }}>
+        <GlobalStyle />
+        <div className="noc-card" style={{ padding: 28, maxWidth: 380, width: "100%", textAlign: "center" }}>
+          <Ticket size={32} color="var(--accent-2)" style={{ margin: "0 auto 10px" }} />
+          <h1 className="noc-display" style={{ fontSize: 26, margin: "0 0 8px" }}>NO SE PUDO CONECTAR</h1>
+          <p style={{ color: "var(--muted)", fontSize: 14, margin: "0 0 18px" }}>
+            No se han podido cargar los datos. Comprueba la conexión a internet e inténtalo de nuevo.
+          </p>
+          <button className="noc-btn" onClick={initialLoad} style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "var(--accent)", color: "white", fontSize: 15 }}>
+            Reintentar
+          </button>
+        </div>
       </div>
     );
   }
@@ -849,7 +1021,7 @@ function AdminArea(props) {
   return (
     <div>
       <div style={{ position: "relative" }}>
-        <div style={{ display: "flex", gap: 4, padding: "14px 16px 0", borderBottom: "1px solid var(--border)", overflowX: "auto" }}>
+        <div style={{ display: "flex", gap: 4, padding: "14px 32px 0 16px", borderBottom: "1px solid var(--border)", overflowX: "auto" }}>
           {tabs.map((t) => (
             <button key={t.id} className="noc-btn" onClick={() => setTab(t.id)} style={{ background: "transparent", color: tab === t.id ? "var(--accent-2)" : "var(--muted)", borderBottom: tab === t.id ? "2px solid var(--accent-2)" : "2px solid transparent", borderRadius: 0, padding: "0 4px 10px", marginRight: 14, display: "flex", alignItems: "center", gap: 5, fontSize: 12.5, whiteSpace: "nowrap", flexShrink: 0 }}>
               <t.icon size={13} /> {t.label}
@@ -876,27 +1048,51 @@ function AdminArea(props) {
 function WeeklyPollVoter({ poll, currentUser, onVote }) {
   const myVote = poll.votes.find((v) => v.userId === currentUser.id);
   const totalVotes = poll.votes.length;
+  const [selected, setSelected] = useState(myVote ? myVote.optionId : null);
+  const [sending, setSending] = useState(false);
+  const [justSent, setJustSent] = useState(false);
 
   if (!poll.revealed) {
     return (
       <div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
+        {myVote && (
+          <p style={{ fontSize: 11, color: "var(--accent-2)", margin: "0 0 8px" }}>
+            Tu voto enviado: {(poll.candidates.find((c) => c.id === myVote.optionId) || {}).name || "—"}
+          </p>
+        )}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
           {poll.candidates.map((c) => {
-            const selected = myVote && myVote.optionId === c.id;
+            const isSelected = selected === c.id;
             return (
               <button
                 key={c.id}
-                className={"noc-btn ticket-btn" + (selected ? " active" : "")}
-                onClick={() => onVote(c.id)}
+                className={"noc-btn ticket-btn" + (isSelected ? " active" : "")}
+                onClick={() => { setSelected(c.id); setJustSent(false); }}
                 style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", fontSize: 13, textAlign: "left" }}
               >
                 <div style={{ width: 32 }}><Poster url={c.posterUrl} alt={c.name} /></div>
                 <span style={{ flex: 1 }}>{c.name}</span>
-                {selected && <CheckCircle2 size={16} color="white" />}
+                {isSelected && <CheckCircle2 size={16} color="white" />}
               </button>
             );
           })}
         </div>
+        <button
+          className="noc-btn"
+          disabled={!selected || sending}
+          onClick={async () => {
+            setSending(true);
+            try {
+              await onVote(selected);
+              setJustSent(true);
+            } finally {
+              setSending(false);
+            }
+          }}
+          style={{ width: "100%", padding: "9px 12px", borderRadius: 8, background: "var(--accent)", color: "white", fontSize: 13, marginBottom: 10 }}
+        >
+          {sending ? "Enviando..." : justSent ? "¡Voto enviado!" : myVote ? "Actualizar voto" : "Enviar voto"}
+        </button>
         <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>
           {totalVotes} persona{totalVotes !== 1 ? "s" : ""} ya ha{totalVotes !== 1 ? "n" : ""} votado. El resultado se revelará más tarde.
         </p>
@@ -946,7 +1142,7 @@ function WeeklyTab({ weeklyPoll, currentUser, createWeeklyPoll, voteWeekly, reve
           <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
             <input className="noc-input" placeholder="Nombre de la película" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1, padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
           </div>
-          <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster (opcional)" />
+          <ImagePicker value={poster} onChange={setPoster} maxDim={400} label="Subir póster (opcional)" />
           <button
             className="noc-btn"
             disabled={!name.trim()}
@@ -1042,7 +1238,10 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
         <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>AÑADIR PELÍCULA</p>
         <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr", marginBottom: 10 }}>
           <input className="noc-input" placeholder="Nombre de la película" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13, gridColumn: "1 / -1" }} />
-          <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          <div>
+            <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 4px" }}>Fecha (opcional)</p>
+            <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          </div>
           <select className="noc-input" value={platform} onChange={(e) => setPlatform(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13 }}>
             <option value="">Plataforma (opcional)</option>
             {PLATFORM_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
@@ -1053,12 +1252,12 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
             {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
           <div style={{ gridColumn: "1 / -1" }}>
-            <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster desde el móvil" />
+            <ImagePicker value={poster} onChange={setPoster} maxDim={400} label="Subir póster desde el móvil" />
             <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
             <p style={{ fontSize: 10, color: "var(--muted)", margin: "4px 0 0" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
           </div>
         </div>
-        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await addMovie({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); setName(""); setDate(""); setPoster(""); setPlatform(""); setRecommendedBy(""); setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); const ok = await addMovie({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); if (ok) { setName(""); setDate(""); setPoster(""); setPlatform(""); setRecommendedBy(""); } setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
           <Plus size={15} /> Añadir
         </button>
       </div>
@@ -1066,7 +1265,7 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 14 }}>
         {movies.map((m) =>
           editingId === m.id ? (
-            <EditMovieCard key={m.id} movie={m} users={users} onCancel={() => setEditingId(null)} onSave={async (updates) => { await updateMovie(m.id, updates); setEditingId(null); }} />
+            <EditMovieCard key={m.id} movie={m} users={users} onCancel={() => setEditingId(null)} onSave={async (updates) => { const ok = await updateMovie(m.id, updates); if (ok) setEditingId(null); }} />
           ) : (
             <div key={m.id} className="noc-card" style={{ padding: 8 }}>
               <Poster url={m.posterUrl} alt={m.name} />
@@ -1100,6 +1299,7 @@ function EditMovieCard({ movie, users, onSave, onCancel }) {
     <div className="noc-card" style={{ padding: 10, border: "1px solid var(--accent-2)" }}>
       <Poster url={poster} alt={name} />
       <input className="noc-input" value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, margin: "8px 0 6px" }} />
+      <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 4px" }}>Fecha (opcional)</p>
       <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 6 }} />
       <select className="noc-input" value={platform} onChange={(e) => setPlatform(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 6 }}>
         <option value="">Plataforma (opcional)</option>
@@ -1110,7 +1310,7 @@ function EditMovieCard({ movie, users, onSave, onCancel }) {
         <option value={ALL_RECOMMENDER}>Todos</option>
         {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
       </select>
-      <ImagePicker value={poster} onChange={setPoster} maxDim={500} label="Subir póster" />
+      <ImagePicker value={poster} onChange={setPoster} maxDim={400} label="Subir póster" />
       <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 2 }} />
       <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 8px" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
       <div style={{ display: "flex", gap: 8 }}>
@@ -1167,7 +1367,7 @@ function UsersTab({ users, addUser, deleteUser, currentUser, resetApp, movies, v
         <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>AÑADIR USUARIO</p>
         <div style={{ display: "flex", gap: 10 }}>
           <input className="noc-input" placeholder="Nombre" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1, padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
-          <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await addUser(name); setName(""); setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+          <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); const ok = await addUser(name); if (ok) setName(""); setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
             <Plus size={15} /> Crear
           </button>
         </div>
