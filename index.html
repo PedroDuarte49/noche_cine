@@ -110,6 +110,15 @@ const Ghost = (p) => <Icon {...p}>👻</Icon>;
 const KEYS = { USERS: "users", MOVIES: "movies", VOTES: "votes", WEEKLY_POLL: "weeklyPoll" };
 const COLLECTION = "nocheDeCine";
 
+// ---------- TMDB (opcional) ----------
+// Pega aquí tu clave GRATUITA de TMDB para activar el buscador de datos (póster, géneros, director, reparto).
+// Cómo conseguirla: cuenta gratuita en themoviedb.org -> Ajustes -> API -> solicitar clave (uso personal / no comercial).
+// Vale la "Clave de la API" (v3) o el "Token de acceso de lectura de la API" (v4, empieza por eyJ).
+// Si la dejas vacía, la app funciona igual que antes, solo que sin el buscador.
+const TMDB_API_KEY = "72002c1a1fbbd79856d73c8f82fc93fe";
+const TMDB_BASE = "https://api.themoviedb.org/3";
+const TMDB_IMG = "https://image.tmdb.org/t/p/w342";
+
 async function loadKey(key, fallback) {
   try {
     const snap = await db.collection(COLLECTION).doc(key).get();
@@ -252,6 +261,76 @@ function compressImageFile(file, maxDim = 400, quality = 0.7) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+// ---------- TMDB: búsqueda y datos de películas ----------
+async function tmdbFetch(path, params) {
+  const isToken = TMDB_API_KEY.startsWith("eyJ");
+  const url = new URL(TMDB_BASE + path);
+  const all = { language: "es-ES", ...params };
+  Object.keys(all).forEach((k) => url.searchParams.set(k, all[k]));
+  if (!isToken) url.searchParams.set("api_key", TMDB_API_KEY);
+  const resp = await fetch(url.toString(), isToken ? { headers: { Authorization: "Bearer " + TMDB_API_KEY } } : undefined);
+  if (!resp.ok) throw new Error("TMDB " + resp.status);
+  return resp.json();
+}
+
+async function tmdbSearch(query) {
+  const data = await tmdbFetch("/search/movie", { query, include_adult: "false" });
+  return (data.results || []).slice(0, 6).map((r) => ({
+    id: r.id,
+    title: r.title,
+    original: r.original_title,
+    year: (r.release_date || "").slice(0, 4),
+    posterPath: r.poster_path || "",
+  }));
+}
+
+async function tmdbDetails(id) {
+  const d = await tmdbFetch("/movie/" + id, { append_to_response: "credits" });
+  const crew = (d.credits && d.credits.crew) || [];
+  const cast = (d.credits && d.credits.cast) || [];
+  return {
+    tmdbId: d.id,
+    title: d.title,
+    posterPath: d.poster_path || "",
+    genres: (d.genres || []).map((g) => g.name),
+    director: crew.filter((c) => c.job === "Director").map((c) => c.name).join(", "),
+    cast: cast.slice(0, 5).map((c) => c.name),
+    countries: (d.production_countries || []).map((c) => c.iso_3166_1),
+    releaseYear: Number((d.release_date || "").slice(0, 4)) || null,
+    runtime: d.runtime || null,
+    language: d.original_language || "",
+  };
+}
+
+// Descarga el póster y lo guarda comprimido (así también se ve sin conexión); si no se puede, guarda la URL.
+async function tmdbPoster(path) {
+  if (!path) return "";
+  const url = TMDB_IMG + path;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error("img " + resp.status);
+    const blob = await resp.blob();
+    return await compressImageFile(blob, 400);
+  } catch (e) {
+    console.error("No se pudo descargar el póster, se guarda la URL", e);
+    return url;
+  }
+}
+
+// Datos extra de cada película: géneros, director y reparto (en los formularios son texto separado por comas)
+const splitList = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
+const joinList = (a) => (Array.isArray(a) ? a.join(", ") : "");
+function emptyMeta() { return { genres: "", director: "", cast: "", tmdbId: null }; }
+function extraFromInfo(info) { return { countries: info.countries || [], releaseYear: info.releaseYear || null, runtime: info.runtime || null, language: info.language || "" }; }
+function metaFromInfo(info) { return { genres: joinList(info.genres), director: info.director || "", cast: joinList(info.cast), tmdbId: info.tmdbId || null, ...extraFromInfo(info) }; }
+function metaFromMovie(m) { return { genres: joinList(m.genres), director: m.director || "", cast: joinList(m.cast), tmdbId: m.tmdbId || null, countries: m.countries, releaseYear: m.releaseYear, runtime: m.runtime, language: m.language }; }
+function metaToPayload(meta) {
+  const p = { genres: splitList(meta.genres), director: meta.director.trim(), cast: splitList(meta.cast) };
+  if (meta.tmdbId) p.tmdbId = meta.tmdbId;
+  if (Array.isArray(meta.countries)) { p.countries = meta.countries; p.releaseYear = meta.releaseYear || null; p.runtime = meta.runtime || null; p.language = meta.language || ""; }
+  return p;
 }
 
 const RATING_LABELS = ["Muy mala", "Mala", "Normal", "Buena", "Muy buena"];
@@ -412,6 +491,91 @@ function ImagePicker({ value, onChange, maxDim = 400, label = "Subir foto" }) {
   );
 }
 
+// ---------- Buscador de TMDB (ventana) ----------
+function TmdbModal({ heading = "BUSCAR EN TMDB", initialQuery = "", onPick, onClose, backdropClose = true, extraActions = null }) {
+  const [q, setQ] = useState(initialQuery);
+  const [results, setResults] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [pickingId, setPickingId] = useState(null);
+  const [err, setErr] = useState("");
+
+  async function search(text) {
+    const t = (text || "").trim();
+    if (!t) return;
+    setBusy(true);
+    setErr("");
+    try {
+      setResults(await tmdbSearch(t));
+    } catch (e) {
+      console.error("Error buscando en TMDB", e);
+      setResults(null);
+      setErr("No se pudo buscar. Comprueba la conexión y la clave de TMDB.");
+    }
+    setBusy(false);
+  }
+
+  useEffect(() => { search(initialQuery); }, []);
+
+  async function choose(r) {
+    setPickingId(r.id);
+    setErr("");
+    try {
+      const info = await tmdbDetails(r.id);
+      await onPick(info);
+    } catch (e) {
+      console.error("Error obteniendo datos de TMDB", e);
+      setErr("No se pudieron obtener los datos de esa película.");
+    }
+    setPickingId(null);
+  }
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,16,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, zIndex: 60 }} onClick={backdropClose ? onClose : undefined}>
+      <div className="noc-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 400, width: "100%", maxHeight: "85vh", overflowY: "auto", padding: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <p className="noc-display" style={{ fontSize: 18, margin: 0 }}>{heading}</p>
+          <button className="noc-btn" onClick={onClose} style={{ background: "transparent", color: "var(--muted)", padding: 4 }}><X size={18} /></button>
+        </div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          <input className="noc-input" placeholder="Título de la película" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") search(q); }} style={{ flex: 1, minWidth: 0, padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
+          <button className="noc-btn" disabled={!q.trim() || busy} onClick={() => search(q)} style={{ padding: "9px 14px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13 }}>Buscar</button>
+        </div>
+        {busy && <div style={{ display: "flex", justifyContent: "center", padding: 12 }}><Loader2 size={20} color="var(--accent-2)" /></div>}
+        {err && <p style={{ fontSize: 12, color: "var(--accent)", margin: "0 0 10px" }}>{err}</p>}
+        {!busy && results && results.length === 0 && <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 10px" }}>Sin resultados. Prueba con otro título.</p>}
+        {!busy && results && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+            {results.map((r) => (
+              <button key={r.id} className="noc-btn ticket-btn" disabled={pickingId !== null} onClick={() => choose(r)} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", fontSize: 13, textAlign: "left" }}>
+                <div style={{ width: 34, flexShrink: 0 }}><Poster url={r.posterPath ? TMDB_IMG + r.posterPath : ""} alt="" /></div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <p style={{ margin: 0, fontWeight: 600 }}>{r.title}{r.year ? " (" + r.year + ")" : ""}</p>
+                  {r.original && r.original !== r.title && <p style={{ margin: "2px 0 0", fontSize: 11, opacity: 0.7 }}>{r.original}</p>}
+                </div>
+                {pickingId === r.id && <Loader2 size={14} />}
+              </button>
+            ))}
+          </div>
+        )}
+        {extraActions}
+        <p style={{ fontSize: 10, color: "var(--muted)", margin: "10px 0 0" }}>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      </div>
+    </div>
+  );
+}
+
+function MovieMetaFields({ meta, setMeta, small = false }) {
+  const style = { width: "100%", padding: small ? "6px 8px" : "9px 10px", borderRadius: small ? 6 : 7, fontSize: small ? 12 : 13, marginBottom: 6 };
+  const set = (k) => (e) => setMeta({ ...meta, [k]: e.target.value });
+  return (
+    <div>
+      <input className="noc-input" placeholder="Géneros (separados por comas)" value={meta.genres} onChange={set("genres")} style={style} />
+      <input className="noc-input" placeholder="Director" value={meta.director} onChange={set("director")} style={style} />
+      <input className="noc-input" placeholder="Reparto (actores separados por comas)" value={meta.cast} onChange={set("cast")} style={style} />
+    </div>
+  );
+}
+
 // ---------- App ----------
 function App() {
   const [phase, setPhase] = useState("loading");
@@ -424,6 +588,20 @@ function App() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [error, setError] = useState("");
   const [weeklyPoll, setWeeklyPoll] = useState(null);
+  const [live, setLive] = useState(null);
+  useEffect(() => {
+    if (phase !== "app") return undefined;
+    const unsub = db.collection(COLLECTION).doc("livePoll").onSnapshot((snap) => setLive(snap.exists ? snap.data().items || null : null), () => {});
+    return () => unsub();
+  }, [phase]);
+  async function voteLive(k) {
+    try {
+      await mutateDoc("livePoll", null, (cur) => (cur && cur.open ? { ...cur, votes: { ...(cur.votes || {}), [currentUser.id]: k } } : cur));
+    } catch (e) {
+      console.error("No se pudo enviar el voto", e);
+      alert("No se pudo enviar el voto. Inténtalo de nuevo.");
+    }
+  }
 
   async function initialLoad() {
     setPhase("loading");
@@ -702,6 +880,8 @@ function App() {
         <ProfileModal user={currentUser} onClose={() => setProfileModalOpen(false)} onSave={async (avatarUrl) => { await updateAvatar(avatarUrl); setProfileModalOpen(false); }} />
       )}
 
+      <LiveBanner poll={live} user={currentUser} onVote={voteLive} />
+
       {currentUser.isAdmin ? (
         <AdminArea
           tab={adminTab}
@@ -744,6 +924,12 @@ function App() {
           onClose={() => setVoteModalMovie(null)}
           onSave={async (payload) => { await upsertVote(voteModalMovie.id, payload); setVoteModalMovie(null); }}
         />
+      )}
+
+      {TMDB_API_KEY && (
+        <p style={{ fontSize: 10, color: "var(--muted)", textAlign: "center", margin: "24px 20px 0" }}>
+          This product uses the TMDB API but is not endorsed or certified by TMDB.
+        </p>
       )}
     </div>
   );
@@ -846,6 +1032,25 @@ function ProfileModal({ user, onClose, onSave }) {
 }
 
 // ---------- Vista de usuario (votar) ----------
+function LiveBanner({ poll, user, onVote }) {
+  if (!poll || !poll.open) return null;
+  const mine = (poll.votes || {})[user.id];
+  return (
+    <div className="noc-card" style={{ margin: "12px 16px", padding: 14, border: "1px solid var(--accent-2)" }}>
+      <p className="noc-display" style={{ fontSize: 18, margin: "0 0 4px" }}>🗳️ VOTACIÓN EN DIRECTO</p>
+      <p style={{ fontSize: 13, margin: "0 0 10px" }}>{poll.title}</p>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {poll.options.map((o, k) => (
+          <button key={k} className="noc-btn" onClick={() => onVote(k)} style={{ padding: "10px 12px", borderRadius: 8, fontSize: 14, textAlign: "left", background: mine === k ? "var(--accent)" : "var(--surface-2)", color: mine === k ? "white" : "var(--text)", border: "1px solid var(--border)" }}>
+            {mine === k ? "✓ " : ""}{o}
+          </button>
+        ))}
+      </div>
+      <p style={{ fontSize: 11, color: "var(--muted)", margin: "8px 0 0" }}>{mine === undefined ? "Pulsa una opción para votar." : "Voto enviado. Puedes cambiarlo hasta que se cierre."}</p>
+    </div>
+  );
+}
+
 function UserArea({ movies, myVotes, onOpenVote, users = [], weeklyPoll, currentUser, onVoteWeekly }) {
   const [selectedYear, setSelectedYear] = useState(null);
   const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "");
@@ -1230,6 +1435,57 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
   const [recommendedBy, setRecommendedBy] = useState("");
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [meta, setMeta] = useState(emptyMeta());
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [queue, setQueue] = useState(null);
+  const [qi, setQi] = useState(0);
+  const pendingCount = movies.filter((m) => !m.tmdbId).length;
+  const queueMovie = queue ? movies.find((m) => m.id === queue[qi]) : null;
+  const [refreshing, setRefreshing] = useState(null);
+  const needExtra = movies.filter((m) => m.tmdbId && !Array.isArray(m.countries));
+
+  async function refreshExtra() {
+    const list = needExtra;
+    let done = 0;
+    setRefreshing({ done, total: list.length });
+    for (const m of list) {
+      try {
+        const info = await tmdbDetails(m.tmdbId);
+        await updateMovie(m.id, extraFromInfo(info));
+      } catch (e) {
+        console.error("No se pudo actualizar", m.name, e);
+      }
+      done++;
+      setRefreshing({ done, total: list.length });
+    }
+    setRefreshing(null);
+  }
+
+  async function pickIntoForm(info) {
+    setMeta(metaFromInfo(info));
+    if (!name.trim()) setName(info.title || "");
+    if (!poster && info.posterPath) setPoster(await tmdbPoster(info.posterPath));
+    setPickerOpen(false);
+  }
+
+  function startComplete() {
+    const ids = movies.filter((m) => !m.tmdbId).map((m) => m.id);
+    if (ids.length === 0) return;
+    setQi(0);
+    setQueue(ids);
+  }
+
+  function nextInQueue() {
+    if (!queue || qi + 1 >= queue.length) setQueue(null);
+    else setQi(qi + 1);
+  }
+
+  async function applyToQueueMovie(info) {
+    const updates = { tmdbId: info.tmdbId, genres: info.genres, director: info.director, cast: info.cast, ...extraFromInfo(info) };
+    if (!queueMovie.posterUrl && info.posterPath) updates.posterUrl = await tmdbPoster(info.posterPath);
+    const ok = await updateMovie(queueMovie.id, updates);
+    if (ok) nextInQueue();
+  }
   const userName = (id) => (id === ALL_RECOMMENDER ? "Todos" : (users.find((u) => u.id === id) || {}).name || "");
 
   return (
@@ -1238,6 +1494,11 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
         <p className="noc-display" style={{ fontSize: 18, margin: "0 0 12px" }}>AÑADIR PELÍCULA</p>
         <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr", marginBottom: 10 }}>
           <input className="noc-input" placeholder="Nombre de la película" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: "9px 10px", borderRadius: 7, fontSize: 13, gridColumn: "1 / -1" }} />
+          {TMDB_API_KEY && (
+            <button type="button" className="noc-btn" onClick={() => setPickerOpen(true)} style={{ gridColumn: "1 / -1", padding: "8px 10px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+              <Sparkles size={13} /> Buscar datos en TMDB
+            </button>
+          )}
           <div>
             <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 4px" }}>Fecha (opcional)</p>
             <input className="noc-input" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
@@ -1252,15 +1513,55 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
             {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
           <div style={{ gridColumn: "1 / -1" }}>
+            <MovieMetaFields meta={meta} setMeta={setMeta} />
             <ImagePicker value={poster} onChange={setPoster} maxDim={400} label="Subir póster desde el móvil" />
             <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "9px 10px", borderRadius: 7, fontSize: 13 }} />
             <p style={{ fontSize: 10, color: "var(--muted)", margin: "4px 0 0" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
           </div>
         </div>
-        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); const ok = await addMovie({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); if (ok) { setName(""); setDate(""); setPoster(""); setPlatform(""); setRecommendedBy(""); } setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); const ok = await addMovie({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy, ...metaToPayload(meta) }); if (ok) { setName(""); setDate(""); setPoster(""); setPlatform(""); setRecommendedBy(""); setMeta(emptyMeta()); } setBusy(false); }} style={{ padding: "9px 16px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
           <Plus size={15} /> Añadir
         </button>
       </div>
+
+      {pickerOpen && <TmdbModal initialQuery={name} onPick={pickIntoForm} onClose={() => setPickerOpen(false)} />}
+
+      {queue && queueMovie && (
+        <TmdbModal
+          key={queueMovie.id}
+          heading={"PELÍCULA " + (qi + 1) + " DE " + queue.length}
+          initialQuery={queueMovie.name}
+          onPick={applyToQueueMovie}
+          onClose={() => setQueue(null)}
+          backdropClose={false}
+          extraActions={
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="noc-btn" onClick={nextInQueue} style={{ flex: 1, padding: "8px 10px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 12 }}>Omitir esta</button>
+              <button className="noc-btn" onClick={() => setQueue(null)} style={{ flex: 1, padding: "8px 10px", borderRadius: 7, background: "transparent", color: "var(--muted)", fontSize: 12 }}>Terminar</button>
+            </div>
+          }
+        />
+      )}
+
+      {TMDB_API_KEY && needExtra.length > 0 && !queue && (
+        <div className="noc-card" style={{ padding: 12, marginBottom: 16, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 12, color: "var(--muted)", flex: 1, minWidth: 160 }}>
+            {needExtra.length} película{needExtra.length !== 1 ? "s" : ""} sin país, década ni duración (para los datos curiosos de la gala).
+          </span>
+          <button className="noc-btn" disabled={!!refreshing} onClick={refreshExtra} style={{ padding: "8px 12px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 12 }}>
+            {refreshing ? "Actualizando " + refreshing.done + "/" + refreshing.total : "Actualizar automáticamente"}
+          </button>
+        </div>
+      )}
+
+      {TMDB_API_KEY && pendingCount > 0 && (
+        <div className="noc-card" style={{ padding: 12, marginBottom: 16, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 12, color: "var(--muted)", flex: 1, minWidth: 160 }}>
+            {pendingCount} película{pendingCount !== 1 ? "s" : ""} sin datos de TMDB (género, director, reparto).
+          </span>
+          <button className="noc-btn" onClick={startComplete} style={{ padding: "8px 12px", borderRadius: 7, background: "var(--accent)", color: "white", fontSize: 12 }}>Completar datos</button>
+        </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 14 }}>
         {movies.map((m) =>
@@ -1272,6 +1573,7 @@ function MoviesTab({ movies, addMovie, updateMovie, deleteMovie, users }) {
               <p style={{ fontSize: 12, fontWeight: 600, margin: "6px 0 2px" }}>{m.name}</p>
               {m.dateWatched && <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 2px" }}>{m.dateWatched}</p>}
               {m.platform && <p style={{ fontSize: 10, color: "var(--accent-2)", margin: "0 0 2px" }}>{m.platform}</p>}
+              {(m.director || (m.genres && m.genres.length > 0)) && <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 2px" }}>{[m.director && "Dir.: " + m.director, (m.genres || []).join(", ")].filter(Boolean).join(" · ")}</p>}
               {m.recommendedBy && userName(m.recommendedBy) && <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 6px" }}>Rec.: {userName(m.recommendedBy)}</p>}
               <div style={{ display: "flex", gap: 10 }}>
                 <button className="noc-btn" onClick={() => setEditingId(m.id)} style={{ background: "transparent", color: "var(--accent-2)", fontSize: 11, padding: 2, display: "flex", alignItems: "center", gap: 4 }}>
@@ -1293,6 +1595,8 @@ function EditMovieCard({ movie, users, onSave, onCancel }) {
   const [poster, setPoster] = useState(movie.posterUrl || "");
   const [platform, setPlatform] = useState(movie.platform || "");
   const [recommendedBy, setRecommendedBy] = useState(movie.recommendedBy || "");
+  const [meta, setMeta] = useState(metaFromMovie(movie));
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   return (
@@ -1310,11 +1614,28 @@ function EditMovieCard({ movie, users, onSave, onCancel }) {
         <option value={ALL_RECOMMENDER}>Todos</option>
         {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
       </select>
+      {TMDB_API_KEY && (
+        <button type="button" className="noc-btn" onClick={() => setPickerOpen(true)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 11, marginBottom: 6 }}>
+          Buscar datos en TMDB
+        </button>
+      )}
+      {pickerOpen && (
+        <TmdbModal
+          initialQuery={name}
+          onPick={async (info) => {
+            setMeta(metaFromInfo(info));
+            if (!poster && info.posterPath) setPoster(await tmdbPoster(info.posterPath));
+            setPickerOpen(false);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
+      <MovieMetaFields meta={meta} setMeta={setMeta} small />
       <ImagePicker value={poster} onChange={setPoster} maxDim={400} label="Subir póster" />
       <input className="noc-input" placeholder="o pega la URL del póster" value={poster.startsWith("data:") ? "" : poster} onChange={(e) => setPoster(e.target.value)} style={{ width: "100%", padding: "6px 8px", borderRadius: 6, fontSize: 12, marginBottom: 2 }} />
       <p style={{ fontSize: 10, color: "var(--muted)", margin: "0 0 8px" }}>Los enlaces de Google Imágenes suelen fallar; mejor usa "Subir póster" o un enlace de postimages.org / imgbb.com.</p>
       <div style={{ display: "flex", gap: 8 }}>
-        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await onSave({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy }); setBusy(false); }} style={{ flex: 1, padding: "6px 8px", borderRadius: 6, background: "var(--accent)", color: "white", fontSize: 11 }}>Guardar</button>
+        <button className="noc-btn" disabled={!name.trim() || busy} onClick={async () => { setBusy(true); await onSave({ name: name.trim(), dateWatched: date, posterUrl: poster.trim(), platform, recommendedBy, ...metaToPayload(meta) }); setBusy(false); }} style={{ flex: 1, padding: "6px 8px", borderRadius: 6, background: "var(--accent)", color: "white", fontSize: 11 }}>Guardar</button>
         <button className="noc-btn" onClick={onCancel} style={{ flex: 1, padding: "6px 8px", borderRadius: 6, background: "var(--surface-2)", color: "var(--muted)", fontSize: 11 }}>Cancelar</button>
       </div>
     </div>
@@ -1356,6 +1677,68 @@ function downloadCsv(movies, users, votes) {
   URL.revokeObjectURL(url);
 }
 
+function GalaExport({ movies, users, votes }) {
+  const years = useMemo(() => Array.from(new Set(movies.map((m) => (m.dateWatched || "").slice(0, 4)).filter(Boolean))).sort().reverse(), [movies]);
+  const [year, setYear] = useState("");
+  const y = year && years.includes(year) ? year : years[0] || "";
+  const uname = (id) => (users.find((u) => u.id === id) || {}).name || "Desconocido";
+
+  function buildList() {
+    return movies
+      .filter((m) => (m.dateWatched || "").slice(0, 4) === y)
+      .map((m) => ({
+        name: m.name,
+        date: m.dateWatched,
+        platform: m.platform || "",
+        recommendedBy: m.recommendedBy === ALL_RECOMMENDER ? "Todos" : m.recommendedBy ? uname(m.recommendedBy) : "",
+        genres: m.genres || [],
+        director: m.director || "",
+        cast: m.cast || [],
+        poster: m.posterUrl || "",
+        votes: votes.filter((v) => v.movieId === m.id).map((v) => ({ user: uname(v.userId), rating: v.notWatched ? null : v.rating, notWatched: !!v.notWatched, decepcion: !!v.decepcion, sorpresa: !!v.sorpresa })),
+      }))
+      .filter((m) => m.votes.filter((v) => v.rating).length >= 4);
+  }
+
+  const eligible = y ? buildList() : [];
+  const noData = eligible.filter((m) => !m.director && m.cast.length === 0).length;
+  const noExtra = y ? movies.filter((m) => (m.dateWatched || "").slice(0, 4) === y && !Array.isArray(m.countries)).length : 0;
+
+  function exportYear() {
+    const all = movies.filter((m) => (m.dateWatched || "").slice(0, 4) === y).map((m) => {
+      const sk = votes.filter((v) => v.movieId === m.id && v.notWatched).length;
+      return { name: m.name, date: m.dateWatched, platform: m.platform || "", skipped: sk, poster: sk > 0 ? m.posterUrl || "" : "", countries: m.countries || [], releaseYear: m.releaseYear || null, runtime: m.runtime || null, language: m.language || "" };
+    });
+    const blob = new Blob([JSON.stringify({ year: y, movies: eligible, all })], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "gala-" + y + ".json";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  if (years.length === 0) return null;
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 8px" }}>Gala de premios: exporta un año (solo películas con 4 o más votos).</p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <select className="noc-input" value={y} onChange={(e) => setYear(e.target.value)} style={{ padding: "8px 10px", borderRadius: 7, fontSize: 13 }}>
+          {years.map((yr) => <option key={yr} value={yr}>{yr}</option>)}
+        </select>
+        <button className="noc-btn" disabled={eligible.length === 0} onClick={exportYear} style={{ background: "var(--accent)", color: "white", fontSize: 12, padding: "8px 14px", borderRadius: 7, display: "flex", alignItems: "center", gap: 6 }}>
+          <Trophy size={14} /> Exportar año para la gala
+        </button>
+      </div>
+      <p style={{ fontSize: 11, color: "var(--muted)", margin: "6px 0 0" }}>
+        {eligible.length} película{eligible.length !== 1 ? "s" : ""} con 4+ votos{noData > 0 ? " · " + noData + " sin director ni reparto (no contarán en esos premios)" : ""}{noExtra > 0 ? " · " + noExtra + " sin país/década (usa Actualizar en Películas)" : ""}.
+      </p>
+    </div>
+  );
+}
+
 function UsersTab({ users, addUser, deleteUser, currentUser, resetApp, movies, votes }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1388,6 +1771,7 @@ function UsersTab({ users, addUser, deleteUser, currentUser, resetApp, movies, v
         <button className="noc-btn" onClick={() => downloadCsv(movies, users, votes)} style={{ background: "var(--surface-2)", border: "1px solid var(--border)", color: "var(--text)", fontSize: 12, padding: "8px 14px", borderRadius: 7, display: "flex", alignItems: "center", gap: 6, marginBottom: 16 }}>
           <Download size={14} /> Exportar todos los datos (CSV)
         </button>
+        <GalaExport movies={movies} users={users} votes={votes} />
       </div>
 
       <div style={{ paddingTop: 4, borderTop: "1px solid var(--border)" }}>
